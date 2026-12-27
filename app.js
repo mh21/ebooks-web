@@ -926,6 +926,8 @@ class ReaderDialog extends LitElement {
     dark: { state: true },
     fallback: { state: true },
     zoomMode: { state: true },
+    sheetOpen: { state: true },
+    detailOpen: { state: true },
   };
 
   constructor() {
@@ -957,6 +959,8 @@ class ReaderDialog extends LitElement {
     this.dark = resolvedTheme() === "dark";
     this.fallback = false;
     this.zoomMode = /** @type {ZoomMode} */ ("fit-width");
+    this.sheetOpen = false;
+    this.detailOpen = false;
 
     this.#view = null;
     this.#controller = null;
@@ -985,6 +989,7 @@ class ReaderDialog extends LitElement {
   #hideTimer;
   #columnsTouched;
   #searchTimer;
+  #scrubTimer = 0;
   #generation = 0;
   #narrowQuery = matchMedia("(max-width: 699px)");
   #coarseQuery = matchMedia("(pointer: coarse)");
@@ -1034,6 +1039,8 @@ class ReaderDialog extends LitElement {
     this.chromeVisible = true;
     this.tocOpen = false;
     this.searchOpen = false;
+    this.sheetOpen = false;
+    this.detailOpen = false;
     this.searchResults = [];
     this.location = null;
     this.fallback = false;
@@ -1081,6 +1088,8 @@ class ReaderDialog extends LitElement {
     this.#toc = [];
     this.state = "closed";
     this.fallback = false;
+    this.sheetOpen = false;
+    this.detailOpen = false;
     clearTimeout(this.#hideTimer);
     this.dispatchEvent(new CustomEvent("closed", { bubbles: true }));
   }
@@ -1347,6 +1356,24 @@ class ReaderDialog extends LitElement {
     if (changed.has("narrow") || changed.has("coarse")) this.#applyLayout();
   }
 
+  /**
+   * @param {import("lit").PropertyValues} changed
+   */
+  updated(changed) {
+    super.updated(changed);
+    if (this.state !== "open") return;
+    // The TOC and search drawers start below the top bar; publish
+    // its measured height so the CSS does not hardcode it.
+    const bar = /** @type {HTMLElement | null} */ (
+      this.renderRoot.querySelector(".toolbar.top")
+    );
+    if (bar)
+      this.style.setProperty(
+        "--reader-top-bar",
+        `${Math.ceil(bar.offsetHeight)}px`,
+      );
+  }
+
   #handleKey = (/** @type {KeyboardEvent} */ event) => {
     if (this.state === "closed" || event.defaultPrevented) return;
     if (
@@ -1359,6 +1386,8 @@ class ReaderDialog extends LitElement {
       case "Escape":
         event.preventDefault();
         if (this.state === "loading") this.close();
+        else if (this.detailOpen) this.detailOpen = false;
+        else if (this.sheetOpen) this.sheetOpen = false;
         else if (this.searchOpen) this.#closeSearch();
         else if (this.tocOpen) this.tocOpen = false;
         else this.close();
@@ -1457,7 +1486,14 @@ class ReaderDialog extends LitElement {
 
   #armHide() {
     clearTimeout(this.#hideTimer);
-    if (this.state !== "open" || this.tocOpen || this.searchOpen) return;
+    if (
+      this.state !== "open" ||
+      this.tocOpen ||
+      this.searchOpen ||
+      this.detailOpen ||
+      this.sheetOpen
+    )
+      return;
     this.#hideTimer = setTimeout(
       () => {
         this.chromeVisible = false;
@@ -1585,6 +1621,40 @@ class ReaderDialog extends LitElement {
     if (Number.isFinite(value) && this.#view)
       this.#nav(this.#view.goToFraction(value));
   };
+
+  /** Throttled drag scrubbing: navigate after the drag settles. */
+  #onScrubInput = (/** @type {Event} */ event) => {
+    const input = /** @type {HTMLInputElement} */ (event.target);
+    const value = parseFloat(input.value);
+    if (!Number.isFinite(value)) return;
+    input.style.setProperty("--progress", String(value));
+    clearTimeout(this.#scrubTimer);
+    this.#scrubTimer = setTimeout(() => {
+      if (this.#view) this.#nav(this.#view.goToFraction(value));
+    }, 200);
+  };
+
+  /** The release: commit the drag position immediately. */
+  #onScrubChange = (/** @type {Event} */ event) => {
+    clearTimeout(this.#scrubTimer);
+    this.#onScrub(event);
+  };
+
+  #toggleSheet() {
+    this.sheetOpen = !this.sheetOpen;
+    if (this.sheetOpen) this.#showChrome();
+  }
+
+  /**
+   * Toggle-type sheet actions close the menu; the steppers (font
+   * size, zoom) stay open for repeated taps.
+   * @param {() => void} action
+   */
+  #sheetAction(action) {
+    action();
+    this.sheetOpen = false;
+    this.#armHide();
+  }
 
   /**
    * @param {unknown} error
@@ -1780,7 +1850,7 @@ class ReaderDialog extends LitElement {
           this.fallback
             ? nothing
             : html`<button
-                  class="icon"
+                  class="icon toc-btn"
                   aria-label="Table of contents"
                   title="Contents"
                   @click=${() => {
@@ -1792,7 +1862,7 @@ class ReaderDialog extends LitElement {
                   ☰
                 </button>
                 <button
-                  class="icon"
+                  class="icon search-btn"
                   aria-label="Search in book"
                   title="Search (/)"
                   @click=${() =>
@@ -1802,6 +1872,17 @@ class ReaderDialog extends LitElement {
                 </button>`
         }
         <span class="grow title" title=${record.title}>${record.title}</span>
+        <button
+          class="icon info-btn"
+          aria-label="Book details"
+          title="Details"
+          @click=${() => {
+            this.detailOpen = !this.detailOpen;
+            this.#armHide();
+          }}
+        >
+          ℹ
+        </button>
         <span class="desktop-controls">
           ${
             this.fixed
@@ -1888,15 +1969,32 @@ class ReaderDialog extends LitElement {
         <button
           class="icon more-toggle"
           aria-label="More controls"
-          @click=${() => {
-            const sheet = this.renderRoot.querySelector(".sheet");
-            sheet?.classList.toggle("open");
-          }}
+          @click=${() => this.#toggleSheet()}
         >
           ⋮
         </button>
       </header>
-      <div class="sheet">
+      <div class="sheet ${this.sheetOpen ? "open" : ""}">
+        ${
+          this.fallback
+            ? nothing
+            : html`<button
+                  class="control"
+                  @click=${() =>
+                    this.#sheetAction(() => {
+                      this.tocOpen = true;
+                      this.searchOpen = false;
+                    })}
+                >
+                  TOC
+                </button>
+                <button
+                  class="control"
+                  @click=${() => this.#sheetAction(() => this.#openSearch())}
+                >
+                  Search
+                </button>`
+        }
         ${
           this.fixed
             ? html`<button
@@ -1918,10 +2016,16 @@ class ReaderDialog extends LitElement {
                 <button class="control" @click=${() => this.#bumpZoom(1)}>
                   +
                 </button>`
-            : html`<button class="control" @click=${() => this.#cycleFlow()}>
+            : html`<button
+                  class="control"
+                  @click=${() => this.#sheetAction(() => this.#cycleFlow())}
+                >
                   Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
                 </button>
-                <button class="control" @click=${() => this.#cycleColumns()}>
+                <button
+                  class="control"
+                  @click=${() => this.#sheetAction(() => this.#cycleColumns())}
+                >
                   Cols: ${this.columns}
                 </button>
                 <button class="control" @click=${() => this.#bumpFont(-10)}>
@@ -1931,12 +2035,17 @@ class ReaderDialog extends LitElement {
                   A+
                 </button>`
         }
-        <button class="control" @click=${() => cycleTheme()}>Theme</button>
+        <button
+          class="control"
+          @click=${() => this.#sheetAction(() => cycleTheme())}
+        >
+          Theme
+        </button>
         ${
           this.#fullscreenSupported
             ? html`<button
                 class="control"
-                @click=${() => this.#toggleFullscreen()}
+                @click=${() => this.#sheetAction(() => this.#toggleFullscreen())}
               >
                 Fullscreen
               </button>`
@@ -1996,44 +2105,83 @@ class ReaderDialog extends LitElement {
       ${
         this.fallback
           ? nothing
-          : html`<footer
-              class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
-              @mousemove=${this.#wakeChrome}
-            >
-              <button
-                class="icon"
-                aria-label="Previous page"
-                @click=${() => {
-                  this.#pageBack();
-                  this.#armHide();
-                }}
+          : this.narrow
+            ? html`<footer
+                class="scrubbar ${this.chromeVisible ? "" : "hide"}"
+                @mousemove=${this.#wakeChrome}
               >
-                ◀
-              </button>
-              <input
-                class="scrubber"
-                type="range"
-                min="0"
-                max="1"
-                step="0.001"
-                .value=${String(fraction)}
-                aria-label="Position in book"
-                @change=${this.#onScrub}
-              />
-              <span class="position">
-                ${chapter ? `${chapter} · ` : ""}${position}
-              </span>
-              <button
-                class="icon"
-                aria-label="Next page"
-                @click=${() => {
-                  this.#pageForward();
-                  this.#armHide();
-                }}
+                <span class="position compact">
+                  ${
+                    this.fixed
+                      ? `${(section?.current ?? 0) + 1}/${section?.total ?? "?"}`
+                      : `${pct}%`
+                  }
+                </span>
+                <input
+                  class="scrubber"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.001"
+                  .value=${String(fraction)}
+                  style="--progress: ${fraction}"
+                  aria-label="Position in book"
+                  @input=${this.#onScrubInput}
+                  @change=${this.#onScrubChange}
+                />
+              </footer>`
+            : html`<footer
+                class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
+                @mousemove=${this.#wakeChrome}
               >
-                ▶
-              </button>
-            </footer>`
+                <button
+                  class="icon"
+                  aria-label="Previous page"
+                  @click=${() => {
+                    this.#pageBack();
+                    this.#armHide();
+                  }}
+                >
+                  ◀
+                </button>
+                <input
+                  class="scrubber"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.001"
+                  .value=${String(fraction)}
+                  aria-label="Position in book"
+                  @change=${this.#onScrub}
+                />
+                <span class="position">
+                  ${chapter ? `${chapter} · ` : ""}${position}
+                </span>
+                <button
+                  class="icon"
+                  aria-label="Next page"
+                  @click=${() => {
+                    this.#pageForward();
+                    this.#armHide();
+                  }}
+                >
+                  ▶
+                </button>
+              </footer>`
+      }
+      ${
+        this.detailOpen && record
+          ? html`<book-drawer
+              .record=${record}
+              @close=${() => (this.detailOpen = false)}
+              @read=${(
+                /** @type {CustomEvent<{record: BookRecord, entry: FormatEntry}>} */ event,
+              ) => {
+                this.detailOpen = false;
+                this.open(event.detail.record, event.detail.entry);
+              }}
+            ></book-drawer>`
+          : nothing
       }
     `;
   }
@@ -2100,7 +2248,7 @@ class ReaderDialog extends LitElement {
     .toolbar {
       position: absolute;
       inset-inline: 0;
-      z-index: 5;
+      z-index: 7;
       display: flex;
       gap: 0.35rem;
       align-items: center;
@@ -2278,7 +2426,10 @@ class ReaderDialog extends LitElement {
     }
     .toc {
       position: absolute;
-      inset-block: 0;
+      /* Starts below the top bar so the bar stays visible and
+      hittable while the TOC is open. */
+      inset-block-start: var(--reader-top-bar, 57px);
+      inset-block-end: 0;
       inset-inline-start: 0;
       z-index: 6;
       inline-size: min(20rem, 85vw);
@@ -2322,7 +2473,9 @@ class ReaderDialog extends LitElement {
     }
     .search-panel {
       position: absolute;
-      inset-block: 0;
+      /* Starts below the top bar, matching the TOC drawer. */
+      inset-block-start: var(--reader-top-bar, 57px);
+      inset-block-end: 0;
       inset-inline-end: 0;
       z-index: 6;
       inline-size: min(24rem, 100vw);
@@ -2381,17 +2534,105 @@ class ReaderDialog extends LitElement {
     .hit:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
-    /* The more specific selector keeps the desktop hide winning
+    /* The more specific selectors keep the desktop hides winning
     against .toolbar button's flex display. */
-    .toolbar button.more-toggle {
+    .toolbar button.more-toggle,
+    .toolbar button.info-btn {
       display: none;
+    }
+    /* Mobile scrub bar: full-width drag-to-scrub progress. */
+    .scrubbar {
+      position: absolute;
+      inset-inline: 0;
+      bottom: 0;
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      box-sizing: border-box;
+      min-block-size: 44px;
+      padding: 0 max(0.75rem, env(safe-area-inset-right))
+        max(0.4rem, env(safe-area-inset-bottom))
+        max(0.75rem, env(safe-area-inset-left));
+      background: color-mix(in srgb, var(--surface) 85%, transparent);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border);
+      transition:
+        opacity 0.2s ease,
+        visibility 0.2s;
+    }
+    .scrubbar.hide {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .position.compact {
+      min-inline-size: 3.25rem;
+      text-align: end;
+      color: var(--muted);
+      font-size: 0.9rem;
+      white-space: nowrap;
+    }
+    .scrubbar .scrubber {
+      flex: 1;
+      min-inline-size: 6rem;
+      block-size: 44px;
+      appearance: none;
+      -webkit-appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    .scrubbar .scrubber::-webkit-slider-runnable-track {
+      block-size: 10px;
+      border-radius: 5px;
+      background: linear-gradient(
+        to right,
+        var(--accent) calc(var(--progress, 0) * 100%),
+        var(--border) calc(var(--progress, 0) * 100%)
+      );
+    }
+    .scrubbar .scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      inline-size: 28px;
+      block-size: 28px;
+      margin-block-start: -9px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--surface);
+    }
+    .scrubbar .scrubber::-moz-range-track {
+      block-size: 10px;
+      border-radius: 5px;
+      background: var(--border);
+    }
+    .scrubbar .scrubber::-moz-range-progress {
+      block-size: 10px;
+      border-radius: 5px;
+      background: var(--accent);
+    }
+    .scrubbar .scrubber::-moz-range-thumb {
+      inline-size: 26px;
+      block-size: 26px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--surface);
     }
     @media (max-width: 699px) {
       .desktop-controls {
         display: none;
       }
-      .toolbar button.more-toggle {
+      .toolbar button.more-toggle,
+      .toolbar button.info-btn {
         display: inline-flex;
+      }
+      .toolbar button.toc-btn,
+      .toolbar button.search-btn {
+        display: none;
+      }
+      /* The title keeps the flex spacing so ℹ/⋮ sit at the right
+      edge, but paints nothing. */
+      .toolbar .title {
+        visibility: hidden;
       }
       .pct {
         display: none;

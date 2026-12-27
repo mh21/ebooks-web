@@ -46,6 +46,22 @@ test("an EPUB opens with progress advancing", async ({ page }) => {
   const hit = await deepHit(page, headerBox.x, headerBox.y);
   expect(hit.inHeader).toBe(false);
   expect(hit.cls).not.toContain("search");
+  // The TOC drawer starts below the top bar on desktop as well: the
+  // ✕ stays hittable while it is open.
+  const closeBox = await page
+    .locator("reader-dialog [aria-label='Close reader']")
+    .boundingBox();
+  await page.locator("reader-dialog .toc-btn").click();
+  await expect(page.locator("reader-dialog .toc.open")).toBeVisible();
+  const tocHit = await deepHit(
+    page,
+    closeBox.x + closeBox.width / 2,
+    closeBox.y + closeBox.height / 2,
+  );
+  expect(tocHit.cls).not.toContain("toc");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("reader-dialog .toc.open")).toHaveCount(0);
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
   await expect
     .poll(async () => (await readerState(page))?.location?.fraction)
     .toBeGreaterThanOrEqual(0);

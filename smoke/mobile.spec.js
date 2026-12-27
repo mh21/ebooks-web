@@ -1,11 +1,12 @@
-// Mobile-viewport smoke pass: tap zones, safe-area setup, the
-// bottom-sheet drawer, and the ⋮ control sheet.
+// Mobile-viewport smoke passes: tap zones, safe areas, the
+// collapsed chrome, and the live-pass redesign (ℹ sheet, TOC below
+// the bar, the scrub bar, ⋮ auto-close semantics).
 
 import {
   deepHit,
   epubHost,
-  gridReady,
   expect,
+  gridReady,
   readerState,
   readerTextWidth,
   routeFixture,
@@ -92,8 +93,9 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(true);
 
-  // All top-bar controls share a vertical center: the text-range
-  // centers of ✕, the title, and ⋮ sit within 4 px of each other.
+  // The mobile top bar: ✕, ℹ, ⋮ share a vertical center (the title
+  // paints nothing on this viewport), and the desktop-only TOC and
+  // search buttons stay hidden — they live in the ⋮ sheet.
   const centers = await page.evaluate(() => {
     const dialog = document
       .querySelector("catalog-app")
@@ -107,30 +109,42 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     };
     return {
       close: center(root.querySelector('[aria-label="Close reader"]')),
-      title: center(root.querySelector(".toolbar.top .title")),
+      info: center(root.querySelector(".info-btn")),
       more: center(root.querySelector(".more-toggle")),
+      tocDisplay: getComputedStyle(root.querySelector(".toc-btn")).display,
+      searchDisplay: getComputedStyle(root.querySelector(".search-btn"))
+        .display,
     };
   });
+  expect(centers.tocDisplay).toBe("none");
+  expect(centers.searchDisplay).toBe("none");
+  expect(Math.abs(centers.close - centers.info)).toBeLessThanOrEqual(4);
   expect(Math.abs(centers.close - centers.more)).toBeLessThanOrEqual(4);
-  expect(Math.abs(centers.title - centers.more)).toBeLessThanOrEqual(4);
-  expect(Math.abs(centers.close - centers.title)).toBeLessThanOrEqual(4);
 
-  // The ⋮ sheet carries the collapsed controls (typography for
-  // reflowable books, theme), and the desktop control strip is
-  // display:none on this viewport.
+  // The bottom bar is the full-width scrub bar: ≥44 px target, no
+  // page arrows, and both flows fill the narrow viewport (the
+  // px-computed measure, never a rem-parse artifact).
+  await expect(page.locator("reader-dialog .toolbar.bottom")).toHaveCount(0);
+  const scrubbar = page.locator("reader-dialog .scrubbar");
+  await expect(scrubbar).toBeVisible();
+  expect((await scrubbar.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  const paginatedWidth = await readerTextWidth(page);
+  expect(paginatedWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
+
+  // The ⋮ sheet carries TOC, search, typography, and theme.
   await page.locator("reader-dialog .more-toggle").click();
   await expect(
     page.locator("reader-dialog .sheet.open button", { hasText: "A+" }),
+  ).toBeVisible();
+  await expect(
+    page.locator("reader-dialog .sheet.open button", { hasText: "TOC" }),
   ).toBeVisible();
   const desktopControls = page.locator("reader-dialog .desktop-controls");
   expect(
     await desktopControls.evaluate((el) => getComputedStyle(el).display),
   ).toBe("none");
 
-  // Both flows fill the narrow viewport: the measure (34 rem, px)
-  // is clamped by the viewport, never parsed as a bare 34 px.
-  const paginatedWidth = await readerTextWidth(page);
-  expect(paginatedWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
+  // Flow is a toggle: the sheet auto-closes after it.
   await page
     .locator("reader-dialog .sheet.open .control")
     .filter({ hasText: "Flow" })
@@ -138,4 +152,98 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   await page.waitForTimeout(1200);
   const scrolledWidth = await readerTextWidth(page);
   expect(scrolledWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+});
+
+test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics", async ({
+  page,
+}) => {
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await page.fill("input.search", epubHost.record.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: "Read" })
+    .first()
+    .click();
+  await waitForReaderOpen(page);
+  const closeBox = await page
+    .locator("reader-dialog [aria-label='Close reader']")
+    .boundingBox();
+
+  // ℹ opens the detail sheet over the reader: the drawer shows the
+  // book, and the shadow-pierced hit at the reader bar is the
+  // drawer's scrim. Escape closes just the sheet.
+  await page.locator("reader-dialog .info-btn").click();
+  await expect(page.locator("reader-dialog .drawer")).toBeVisible();
+  await expect(page.locator("reader-dialog .drawer h2")).toHaveText(
+    epubHost.record.title,
+  );
+  const detailHit = await deepHit(
+    page,
+    closeBox.x + closeBox.width / 2,
+    closeBox.y + closeBox.height / 2,
+  );
+  expect(detailHit.cls).toContain("scrim");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("reader-dialog .drawer")).toHaveCount(0);
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+
+  // The TOC slide-in starts below the top bar: the shadow-pierced
+  // hit at the bar's ✕ is the bar (not the TOC), and ✕ stays
+  // clickable while the TOC is open.
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "TOC" })
+    .click();
+  await expect(page.locator("reader-dialog .toc.open")).toBeVisible();
+  const tocHit = await deepHit(
+    page,
+    closeBox.x + closeBox.width / 2,
+    closeBox.y + closeBox.height / 2,
+  );
+  expect(tocHit.cls).not.toContain("toc");
+  await page.locator("reader-dialog [aria-label='Close reader']").click();
+  await expect
+    .poll(async () => (await readerState(page))?.state ?? "closed")
+    .toBe("closed");
+  await expect(page.locator("reader-dialog .toc.open")).toHaveCount(0);
+
+  // Reopen for the scrub-bar and sheet-semantics checks.
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: "Read" })
+    .first()
+    .click();
+  await waitForReaderOpen(page);
+
+  // Drag-to-scrub: setting the slider moves the position.
+  await page.locator("reader-dialog .scrubber").fill("0.75");
+  await expect
+    .poll(async () => (await readerState(page))?.location?.fraction ?? -1)
+    .toBeGreaterThanOrEqual(0.4);
+
+  // ⋮ semantics: a toggle action (Theme) closes the sheet; a
+  // stepper (A+) keeps it open.
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "Theme" })
+    .click();
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "A+" })
+    .click();
+  await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
+  await expect
+    .poll(async () => (await readerState(page))?.fontSize)
+    .toBeGreaterThan(100);
 });

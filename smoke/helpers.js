@@ -166,6 +166,7 @@ export function readerState(page) {
           }
         : null,
       zoomMode: dialog.zoomMode,
+      fontSize: dialog.fontSize,
       tocSize: dialog.shadowRoot.querySelectorAll(".toc li").length,
       searchGroups: dialog.searchResults.length,
       searchHits: dialog.searchResults.reduce(
