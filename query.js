@@ -183,18 +183,22 @@ export function coverUrl(record) {
 const ALLOWED_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL',
     'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'BR', 'HR', 'A'])
 const DROP_WITH_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED',
-    'FORM', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'LINK', 'META', 'BASE', 'TITLE',
-    'SVG', 'MATH', 'NOSCRIPT', 'TEMPLATE', 'VIDEO', 'AUDIO', 'SOURCE', 'TRACK',
-    'IMG', 'FRAME', 'FRAMESET', 'APPLET'])
+    'LINK', 'META', 'BASE', 'TITLE', 'SVG', 'MATH', 'NOSCRIPT', 'TEMPLATE',
+    'TEXTAREA', 'APPLET', 'INPUT', 'BUTTON', 'SELECT', 'OPTION'])
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
 const ELEMENT_NODE = 1
 const TEXT_NODE = 3
 
 export function sanitizeBlurb(html, DOMParser) {
     if (html == null) return null
-    const doc = new DOMParser().parseFromString(String(html), 'text/html')
-    cleanElement(doc.body)
-    return doc.body.innerHTML
+    // Browsers always build <html><head><body> and place the content in
+    // body; linkedom instead makes the parsed wrapper the document
+    // element. Wrapping the input in <body> gives both engines one
+    // element that owns the whole content.
+    const doc = new DOMParser().parseFromString(`<body>${String(html)}</body>`, 'text/html')
+    const root = doc.documentElement?.nodeName === 'HTML' ? doc.body : doc.documentElement
+    cleanElement(root)
+    return root.innerHTML
 }
 
 function cleanElement(element) {
@@ -206,8 +210,9 @@ function cleanElement(element) {
                 cleanAttributes(child)
                 cleanElement(child)
             } else {
-                // Benign wrappers (div, span, i, table parts, …) are
-                // unwrapped: their children survive, the tag does not.
+                // Everything else unwraps: benign wrappers (div, span,
+                // i, table parts) and form controls keep their text,
+                // void elements (img, input) simply vanish.
                 cleanElement(child)
                 for (const grandchild of [...child.childNodes]) {
                     element.insertBefore(grandchild, child)
