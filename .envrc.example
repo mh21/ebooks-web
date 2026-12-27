@@ -1,0 +1,5 @@
+# Point the dev tooling at your Calibre library: the smoke suite,
+# make setup, make deploy, and make check-library all read this.
+# Copy to .envrc and let direnv load it, or export the variable in
+# your shell profile.
+export EBOOKS_LIBRARY="$HOME/Documents/Ebooks"

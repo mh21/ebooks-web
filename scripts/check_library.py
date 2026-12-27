@@ -14,7 +14,12 @@
 import sqlite3
 import sys
 
-LIB = sys.argv[1] if len(sys.argv) > 1 else "/home/mh21/Documents/Ebooks"
+LIB = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EBOOKS_LIBRARY")
+if not LIB:
+    sys.exit(
+        "EBOOKS_LIBRARY is not set — copy .envrc.example to .envrc "
+        "(direnv) or export it"
+    )
 
 con = sqlite3.connect(f"file:{LIB}/metadata.db?mode=ro", uri=True)
 

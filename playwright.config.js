@@ -1,6 +1,9 @@
 import { defineConfig } from "@playwright/test";
 
-const LIBRARY = process.env.EBOOKS_LIBRARY ?? "/home/mh21/Documents/Ebooks";
+const ENV_HINT =
+  "EBOOKS_LIBRARY is not set — copy .envrc.example to .envrc (direnv) or export it";
+const LIBRARY = process.env.EBOOKS_LIBRARY;
+if (!LIBRARY) throw new Error(ENV_HINT);
 // Overridable so concurrent runs (review panels, CI) never share a
 // server: EBOOKS_PORT picks the port for both the server and the
 // suite, and a stale server on the port is an error, not a reuse.

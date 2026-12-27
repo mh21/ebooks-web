@@ -15,8 +15,11 @@ import { test as base, expect } from "@playwright/test";
 import initSqlJs from "sql.js";
 import { bookUrl, buildRecords, normalizeSearch } from "../query.js";
 
-export const LIBRARY =
-  process.env.EBOOKS_LIBRARY ?? "/home/mh21/Documents/Ebooks";
+const ENV_HINT =
+  "EBOOKS_LIBRARY is not set — copy .envrc.example to .envrc (direnv) or export it";
+const LIBRARY = process.env.EBOOKS_LIBRARY;
+if (!LIBRARY) throw new Error(ENV_HINT);
+export { LIBRARY };
 // Must match playwright.config.js: EBOOKS_PORT overrides both.
 export const BASE = `http://localhost:${Number(process.env.EBOOKS_PORT ?? 8931)}`;
 

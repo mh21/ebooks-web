@@ -37,6 +37,21 @@ make check-library  # calibre Check Library headlessly, read-only (see Deploy)
 
 Node ≥ 20 is required for the dev tooling (`node --test`).
 
+### Environment
+
+The dev tooling needs `EBOOKS_LIBRARY` pointing at the Calibre
+library — every target that touches it (setup, smoke, deploy,
+check-library) fails with a pointer to this section when the
+variable is missing. Two ways to provide it:
+
+- direnv: `cp .envrc.example .envrc`, adjust the path, allow direnv
+  for the repo (`.envrc` is gitignored).
+- plain export: `export EBOOKS_LIBRARY=/path/to/library` in your
+  shell profile or per command (`EBOOKS_LIBRARY=… make smoke`).
+
+`EBOOKS_PORT` (default 8931) overrides the smoke server's port for
+concurrent runs.
+
 ### Coverage
 
 `make coverage` uses Node's built-in test coverage (no extra
@@ -78,8 +93,8 @@ dev-only dependency). The suite serves the library **read-only** with
 and the real `metadata.db` and book files are the fixture, never
 copied into the repo. The three app files are served from the working
 tree via route interception at the library origin, so every run tests
-exactly the checked-out code. The library path defaults to
-`/home/mh21/Documents/Ebooks`; override with `EBOOKS_LIBRARY`.
+exactly the checked-out code. The library path comes from
+`EBOOKS_LIBRARY` (see below).
 
 Assertions, per the design board's testing tier 2:
 
@@ -127,8 +142,12 @@ is deployed. Accepted as dev-only (2026-12-27).
 The deploy is a file copy of the three deployed files into the
 library root; syncthing propagates them to the webserver within
 ~10–15 s. `make deploy` copies `index.html`, `app.js`, `query.js`
-into `LIBRARY` (default `/home/mh21/Documents/Ebooks`; override with
+into `LIBRARY` (from `EBOOKS_LIBRARY`; a one-shot override works with
 `make deploy LIBRARY=…`) and lists the deployed files.
+
+Note: the deploy steps below reference live-library details (the
+synced `.htaccess`, specific root files) that belong to the original
+deployment; verify against your own library before relying on them.
 
 1. `make deploy` — the three files land beside `metadata.db`.
 2. Verify `GET /` serves the page and that author/title
@@ -280,9 +299,8 @@ targets and runtime-fetched assets) is served from
 
 ### Test fixture privacy
 
-`make setup` copies `/home/mh21/Documents/Ebooks/metadata.db` to
+`make setup` copies `$EBOOKS_LIBRARY/metadata.db` to
 `tests/metadata.db`. The copy is **gitignored and never committed**:
 it contains personal blurbs and reading positions. The smoke suite
-additionally reads the live library db directly (`EBOOKS_LIBRARY`,
-default `/home/mh21/Documents/Ebooks`) to compute its expected
-values — also never copied into the repo.
+additionally reads the live library db directly (`EBOOKS_LIBRARY`)
+to compute its expected values — also never copied into the repo.
