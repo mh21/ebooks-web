@@ -192,16 +192,27 @@ A touch drag pans a zoomed page through the renderer's NATIVE
 scroll: `justify-content: safe center` on the fxl host (inline
 style beats its `:host` rule) and `place-items: safe center` on
 the fallback's canvas wrap un-do the flex/grid centering trap
-that makes start-edge overflow unreachable, the tap zones carry
-`touch-action: none`, and host-level pointer handlers (reading
-`composedPath()` — host listeners see shadow-internal events
-retargeted to the host) translate drags into native scrollBy
-with a decaying fling for momentum; the browser's native clamps
-bound it at the content edges. Below an 8 px movement threshold
-the gesture is a tap and the zone's click runs unchanged; a
-drag's trailing click is swallowed. Continuous mode keeps
-native scrolling — zones hidden, a tap on the content toggles
-the chrome, the scrub bar scrubs the column.
+that makes start-edge overflow unreachable, and host-level
+pointer handlers (reading `composedPath()` — host listeners see
+shadow-internal events retargeted to the host) translate drags
+into native scrollBy with a decaying fling for momentum; the
+browser's native clamps bound it at the content edges. Below an
+8 px movement threshold the gesture is a tap and the zone's
+click runs unchanged; a drag's trailing click is swallowed.
+Continuous mode keeps native scrolling — zones hidden, a tap on
+the content toggles the chrome, the scrub bar scrubs the
+column.
+
+A zone touch is one gesture with a third outcome: a still
+press held past 400 ms flips the zone to `pointer-events: none`
+while pointer capture keeps the dialog's own event flow, so the
+browser's ~500 ms long-press gesture re-hit-tests the press
+point against the content and selects the pressed word
+natively (nothing synthesized; the zones carry no `touch-action`
+override since the modal scroll lock already leaves native pans
+nothing to scroll). The release restores the zone and swallows
+the trailing click — a selection press never pages or toggles
+chrome.
 
 ## Reading progress lives in localStorage only
 

@@ -717,3 +717,119 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
     .poll(async () => (await readerState(page))?.location?.section?.current)
     .toBeGreaterThan(section);
 });
+
+test("long-press passes through to the content; taps and drags keep their meanings", async ({
+  page,
+}) => {
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await page.waitForTimeout(1200);
+
+  // The fixture's first heading word, with page and frame-local
+  // coordinates (frameElement bridges the two spaces).
+  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+  expect(frame).toBeTruthy();
+  const target = await frame.evaluate(() => {
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+    );
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const at = node.textContent.indexOf("Links");
+      if (at !== -1) {
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + "Links".length);
+        const r = range.getBoundingClientRect();
+        const fb = window.frameElement.getBoundingClientRect();
+        return {
+          pageX: fb.x + r.x + r.width / 2,
+          pageY: fb.y + r.y + r.height / 2,
+          localX: r.x + r.width / 2,
+          localY: r.y + r.height / 2,
+        };
+      }
+    }
+    return null;
+  });
+  expect(target).toBeTruthy();
+
+  const zoneStates = () =>
+    page.evaluate(() =>
+      [
+        ...document
+          .querySelector("catalog-app")
+          .shadowRoot.querySelector("reader-dialog")
+          .shadowRoot.querySelectorAll(".tapzone"),
+      ].map((z) => `${z.className}:${z.style.pointerEvents || "-"}`),
+    );
+  // The reader-level hit-test at the press point: the zone while it
+  // covers the content, the content subtree once it drops out.
+  const hitAt = (x, y) =>
+    page.evaluate(
+      ({ x, y }) => {
+        const dialog = document
+          .querySelector("catalog-app")
+          .shadowRoot.querySelector("reader-dialog");
+        const el = dialog.shadowRoot.elementFromPoint(x, y);
+        return el ? `${el.tagName.toLowerCase()}.${el.className || ""}` : null;
+      },
+      { x, y },
+    );
+  const before = await readerState(page);
+  expect(await hitAt(target.pageX, target.pageY)).toContain("tapzone");
+
+  // Long-press: touch down, hold, no movement. The still press
+  // drops the pressed zone out of hit-testing past 400 ms...
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: target.pageX, y: target.pageY }],
+  });
+  await page.waitForTimeout(700);
+  expect((await zoneStates()).some((z) => z.endsWith(":none"))).toBe(true);
+
+  // ...so the hit-test at the same point descends into the content
+  // subtree instead of stopping at the zone — the doorway the
+  // browser's native long-press selection walks through.
+  const hit = await hitAt(target.pageX, target.pageY);
+  expect(hit).not.toContain("tapzone");
+
+  // The press point maps onto the word in the content frame: the
+  // caret position the native gesture anchors resolves inside the
+  // word's own text node.
+  const caret = await frame.evaluate(
+    ({ localX, localY }) => {
+      const range = document.caretRangeFromPoint(localX, localY);
+      return range ? (range.startContainer.textContent ?? null) : null;
+    },
+    { localX: target.localX, localY: target.localY },
+  );
+  expect(caret).toContain("Links");
+
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.waitForTimeout(300);
+
+  // The zone restored and the trailing click was swallowed: no
+  // page turn, no chrome toggle.
+  expect((await zoneStates()).every((z) => !z.includes(":none"))).toBe(true);
+  const after = await readerState(page);
+  expect(after?.location?.section?.current).toBe(
+    before?.location?.section?.current,
+  );
+  expect(after?.chromeVisible).toBe(before?.chromeVisible);
+
+  // A short tap keeps its meaning: the center zone still toggles
+  // the chrome.
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(!before?.chromeVisible);
+});

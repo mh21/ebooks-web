@@ -1477,16 +1477,18 @@ class ReaderDialog extends LitElement {
   #wheelAt = 0;
   #toastTimer = 0;
   #book = /** @type {FoliateBook | null} */ (null);
-  #panState = /** @type {{
-    surface: HTMLElement,
+  #holdTimer = 0;
+  #gesture = /** @type {{
     zone: Element,
     pointerId: number,
     x: number,
     y: number,
     moved: boolean,
+    holdFired: boolean,
     vx: number,
     vy: number,
     t: number,
+    surface: HTMLElement | null,
   } | null} */ (null);
   #flingRAF = 0;
   #swallowClick = false;
@@ -1617,9 +1619,10 @@ class ReaderDialog extends LitElement {
     this.detailOpen = false;
     clearTimeout(this.#hideTimer);
     clearTimeout(this.#toastTimer);
+    clearTimeout(this.#holdTimer);
     cancelAnimationFrame(this.#flingRAF);
     this.#flingRAF = 0;
-    this.#panState = null;
+    this.#gesture = null;
     this.dispatchEvent(new CustomEvent("closed", { bubbles: true }));
   }
 
@@ -2295,75 +2298,105 @@ class ReaderDialog extends LitElement {
   }
 
   /**
-   * Touch drag pans the zoomed page through the surface's NATIVE
-   * scroll (the browser clamps at the content edges, no
-   * rubber-banding); a release with velocity adds a decaying fling
-   * for momentum. A drag that stays under the 8 px threshold is a
-   * tap: the zone's click runs as before, and a drag's trailing
-   * click is swallowed. Zones carry touch-action: none so the
-   * browser never races this with its own gesture.
+   * A touch on a zone is one gesture with three outcomes: a short
+   * tap keeps the zone's click (paging, chrome), a drag pans the
+   * zoomed fixed-layout page through the surface's NATIVE scroll
+   * (browser clamps at the content edges, no rubber-banding; a
+   * release with velocity adds a decaying fling for momentum), and
+   * a still press held past 400 ms drops the zone out of hit-testing
+   * (pointer-events: none) so the browser's ~500 ms long-press
+   * gesture re-hit-tests the point against the content and selects
+   * the pressed word natively — no synthesis, pure pass-through.
+   * Pointer capture keeps this dialog's own pointer events flowing
+   * to the zone while it is transparent, so the lifecycle (restore
+   * on release, swallow the trailing click) always completes.
+   * Host-level listeners see shadow-internal events retargeted to
+   * the host; composedPath() exposes the original target.
    */
   #onPanStart = (/** @type {PointerEvent} */ event) => {
     this.#swallowClick = false;
-    if (!this.coarse || !this.fixed || this.state !== "open") return;
+    if (!this.coarse || this.state !== "open") return;
     if (this.layoutMode === "continuous") return;
-    // Host-level listeners see shadow-internal events retargeted to
-    // the host; composedPath() exposes the original target.
     const first = event.composedPath()[0];
     const zone = first instanceof Element ? first.closest(".tapzone") : null;
     if (!zone) return;
-    const surface = this.#panSurface();
-    if (!surface) return;
-    cancelAnimationFrame(this.#flingRAF);
-    this.#flingRAF = 0;
-    this.#panState = {
-      surface,
+    zone.setPointerCapture?.(event.pointerId);
+    this.#gesture = {
       zone,
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       moved: false,
+      holdFired: false,
       vx: 0,
       vy: 0,
       t: Date.now(),
+      surface: null,
     };
-    zone.setPointerCapture?.(event.pointerId);
+    clearTimeout(this.#holdTimer);
+    this.#holdTimer = setTimeout(() => {
+      const g = this.#gesture;
+      if (!g || g.moved) return;
+      g.holdFired = true;
+      /** @type {HTMLElement} */ (zone).style.pointerEvents = "none";
+    }, 400);
+    if (!this.fixed) return;
+    const surface = this.#panSurface();
+    if (!surface) return;
+    cancelAnimationFrame(this.#flingRAF);
+    this.#flingRAF = 0;
+    this.#gesture.surface = surface;
   };
 
   #onPanMove = (/** @type {PointerEvent} */ event) => {
-    const pan = this.#panState;
-    if (!pan || event.pointerId !== pan.pointerId) return;
-    const dx = event.clientX - pan.x;
-    const dy = event.clientY - pan.y;
-    if (!pan.moved && Math.hypot(dx, dy) < 8) return;
-    pan.moved = true;
+    const g = this.#gesture;
+    if (!g || event.pointerId !== g.pointerId) return;
+    const dx = event.clientX - g.x;
+    const dy = event.clientY - g.y;
+    if (!g.moved && Math.hypot(dx, dy) < 8) return;
+    if (!g.moved) clearTimeout(this.#holdTimer);
+    g.moved = true;
+    if (!g.surface) {
+      g.x = event.clientX;
+      g.y = event.clientY;
+      return;
+    }
     const now = Date.now();
-    const dt = Math.max(1, now - pan.t);
+    const dt = Math.max(1, now - g.t);
     // px/ms, smoothed; the content moves against the finger.
-    pan.vx = pan.vx * 0.6 - (dx / dt) * 0.4;
-    pan.vy = pan.vy * 0.6 - (dy / dt) * 0.4;
-    pan.surface.scrollLeft -= dx;
-    pan.surface.scrollTop -= dy;
-    pan.x = event.clientX;
-    pan.y = event.clientY;
-    pan.t = now;
+    g.vx = g.vx * 0.6 - (dx / dt) * 0.4;
+    g.vy = g.vy * 0.6 - (dy / dt) * 0.4;
+    g.surface.scrollLeft -= dx;
+    g.surface.scrollTop -= dy;
+    g.x = event.clientX;
+    g.y = event.clientY;
+    g.t = now;
   };
 
   #onPanEnd = (/** @type {PointerEvent} */ event) => {
-    const pan = this.#panState;
-    if (!pan || event.pointerId !== pan.pointerId) return;
-    this.#panState = null;
-    if (!pan.moved) return;
+    const g = this.#gesture;
+    if (!g || event.pointerId !== g.pointerId) return;
+    this.#gesture = null;
+    clearTimeout(this.#holdTimer);
+    // A held press restored the zone as the touch lifted; its
+    // trailing click must not page or toggle chrome — the user was
+    // selecting.
+    if (g.holdFired) {
+      /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
+      this.#swallowClick = true;
+      return;
+    }
+    if (!g.moved || !g.surface) return;
     this.#swallowClick = true;
     // Momentum: continue the native scroll, decaying; the native
     // clamps end it at the content edges.
-    let vx = pan.vx * 16;
-    let vy = pan.vy * 16;
+    let vx = g.vx * 16;
+    let vy = g.vy * 16;
     if (Math.hypot(vx, vy) < 1) return;
+    const surface = g.surface;
     const step = () => {
       vx *= 0.92;
       vy *= 0.92;
-      const surface = pan.surface;
       const before = surface.scrollLeft + surface.scrollTop;
       surface.scrollLeft += vx;
       surface.scrollTop += vy;
@@ -2377,7 +2410,7 @@ class ReaderDialog extends LitElement {
     this.#flingRAF = requestAnimationFrame(step);
   };
 
-  /** A drag's trailing click is not a tap. */
+  /** A drag's or hold's trailing click is not a tap. */
   #swallowPanClick = (/** @type {Event} */ event) => {
     if (!this.#swallowClick) return;
     this.#swallowClick = false;
@@ -3267,8 +3300,11 @@ class ReaderDialog extends LitElement {
     }
     .tapzone[data-active] {
       pointer-events: auto;
-      /* The pan gesture owns drags here; taps still click. */
-      touch-action: none;
+      /* No touch-action override: the modal scroll lock leaves the
+      browser's touch pan nothing to scroll, and the long-press
+      selection gesture must stay native here — the hold logic in
+      the reader drops the zone out of hit-testing when a press
+      stills past 400 ms so the gesture finds the content below. */
     }
     .toolbar {
       position: absolute;
