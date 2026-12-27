@@ -1520,8 +1520,16 @@ class ReaderDialog extends LitElement {
   };
 
   #toggleChrome() {
+    // Symmetric on coarse pointers: hidden → show and arm the idle
+    // timer; visible → hide now and cancel it. Panels own the screen
+    // while open — their surfaces consume taps and the toggle stays
+    // inert behind them. Desktop never reaches this (tap zones are
+    // coarse-only; mouse-move wake + auto-hide own the chrome there).
+    if (this.tocOpen || this.searchOpen || this.detailOpen || this.sheetOpen)
+      return;
     this.chromeVisible = !this.chromeVisible;
     if (this.chromeVisible) this.#armHide();
+    else clearTimeout(this.#hideTimer);
   }
 
   #cycleFlow() {
@@ -1839,7 +1847,7 @@ class ReaderDialog extends LitElement {
               <div
                 class="tapzone center"
                 data-tapzone="center"
-                ?data-active=${!this.chromeVisible}
+                data-active
                 @click=${() => this.#toggleChrome()}
               ></div>`
           : nothing

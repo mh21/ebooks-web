@@ -60,8 +60,8 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     .click();
   await waitForReaderOpen(page);
 
-  // Tap zones exist; sides are active, center is inert while the
-  // chrome is visible (book links stay tappable).
+  // Tap zones exist; all three are active on this pointer type —
+  // the sides page, the center is a symmetric chrome toggle.
   expect((await readerState(page))?.coarse).toBe(true);
   await expect(page.locator('[data-tapzone="left"]')).toHaveAttribute(
     "data-active",
@@ -69,7 +69,7 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   await expect(page.locator('[data-tapzone="right"]')).toHaveAttribute(
     "data-active",
   );
-  await expect(page.locator('[data-tapzone="center"]')).not.toHaveAttribute(
+  await expect(page.locator('[data-tapzone="center"]')).toHaveAttribute(
     "data-active",
   );
 
@@ -81,12 +81,14 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     "data-active",
   );
 
-  // A right-zone tap turns the page (the CFI moves).
+  // A right-zone tap turns the page (the CFI moves) without
+  // touching the chrome: it is still hidden right after the tap.
   const cfiBefore = (await readerState(page))?.location?.cfi;
   await page.locator('[data-tapzone="right"]').tap();
   await expect
     .poll(async () => (await readerState(page))?.location?.cfi)
     .not.toBe(cfiBefore);
+  expect((await readerState(page))?.chromeVisible).toBe(false);
 
   // A center tap brings the chrome back.
   await page.locator('[data-tapzone="center"]').tap();
@@ -177,6 +179,26 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   const scrolledWidth = await readerTextWidth(page);
   expect(scrolledWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
   await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+
+  // Symmetric toggle: with the chrome up (show it if the idle timer
+  // already fired), a center tap hides it immediately — well under
+  // the auto-hide delay — and one more tap brings it back.
+  if (!(await readerState(page))?.chromeVisible) {
+    await page.locator('[data-tapzone="center"]').tap();
+    await expect
+      .poll(async () => (await readerState(page))?.chromeVisible)
+      .toBe(true);
+  }
+  await page.locator('[data-tapzone="center"]').tap();
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible, {
+      timeout: 1500,
+    })
+    .toBe(false);
+  await page.locator('[data-tapzone="center"]').tap();
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(true);
 });
 
 test("a versioned script stamps the ⋮ sheet with its version", async ({
