@@ -145,7 +145,16 @@ Assertions, per the design board's testing tier 2:
     app-wired zoom, the app-rendered `Page N of M` footer, and
     typography controls hidden;
 14. the pdf.js fallback pager renders a real PDF standalone;
-15. the scripted epub-test book's inline script does not execute —
+15. fixed-layout chrome: the desktop default opens two-up spreads
+    with the Spread/Single/Scroll layout control, single-page mode
+    renders one page, and continuous mode (the extended pdf.js
+    fallback) scrolls through lazily-painted pages; the zoom ladder
+    (fit-page → fit-width → 1.25×–4× viewport-relative rungs) walks
+    via ± steppers on both breakpoints with a fading toast
+    announcement, ctrl+scroll steps the ladder, the mobile ⋮ sheet
+    carries the Paginated/Continuous toggle, and a touch drag pans
+    the zoomed page through the renderer's native scroll;
+16. the scripted epub-test book's inline script does not execute —
     asserted via the CSP refusal in the console and by the marker
     div keeping its original text inside the blob iframe.
 

@@ -55,47 +55,125 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
     page.locator("reader-dialog .desktop-controls button", { hasText: "A−" }),
   ).toHaveCount(0);
 
-  // Desktop default: fit-page (the whole two-up spread at once),
-  // the P button pressed, the zoom-mode text label gone.
-  const fitWidthBtn = page
-    .locator("reader-dialog .desktop-controls .control")
-    .filter({ hasText: "W" });
-  const fitPageBtn = page
-    .locator("reader-dialog .desktop-controls .control")
-    .filter({ hasText: "P" });
+  // Desktop default: fit-page (the whole two-up spread at once). The
+  // ± steppers are the only zoom control — the fit buttons and any
+  // persistent zoom text are gone; the rung toast is the sole
+  // zoom-level display.
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-page");
-  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(
+    page.locator('reader-dialog .desktop-controls [aria-label="Fit width"]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('reader-dialog .desktop-controls [aria-label="Fit page"]'),
+  ).toHaveCount(0);
   await expect(page.locator("reader-dialog .zoom-value")).toHaveCount(0);
+  const toast = page.locator("reader-dialog .zoom-toast");
+  await expect(toast).toHaveAttribute("role", "status");
 
-  // Toggling fit modes flips the pressed state.
-  await fitWidthBtn.click();
+  // One + step lands on fit-width; the toast names the rung.
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
-  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "false");
-  await fitPageBtn.click();
-  await expect
-    .poll(async () => (await readerState(page))?.zoomMode)
-    .toBe("fit-page");
-  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
-
-  // A numeric zoom clears both pressed states.
-  await page
-    .locator("reader-dialog .desktop-controls .control")
-    .filter({ hasText: "+" })
-    .click();
-  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
-  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
-  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(toast).toHaveClass(/show/);
+  await expect(toast).toHaveText("fit width");
 
   // Page turns advance the footer.
   await page.keyboard.press("ArrowRight");
   await expect(position).toHaveText(/Page 2 of \d+/);
+
+  // The spread default: the second spread carries two pages side by
+  // side (the cover opens alone on the right).
+  await expect
+    .poll(
+      () =>
+        page.frames().filter((frame) => frame.url().startsWith("blob:")).length,
+    )
+    .toBe(2);
+});
+
+test("the zoom ladder walks, clamps, and announces each rung", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+
+  const zoomIn = page.locator(
+    'reader-dialog .desktop-controls [aria-label="Zoom in"]',
+  );
+  const zoomOut = page.locator(
+    'reader-dialog .desktop-controls [aria-label="Zoom out"]',
+  );
+  const toast = page.locator("reader-dialog .zoom-toast");
+  const rung = async () => (await readerState(page))?.zoomMode;
+
+  // Walk up: each press lands on the next rung, the toast naming it.
+  const up = /** @type {[string | number, string][]} */ ([
+    ["fit-width", "fit width"],
+    [1.25, "125%"],
+    [1.5, "150%"],
+    [2, "200%"],
+    [3, "300%"],
+    [4, "400%"],
+  ]);
+  for (const [value, label] of up) {
+    await zoomIn.click();
+    await expect.poll(rung).toBe(value);
+    await expect(toast).toHaveClass(/show/);
+    await expect(toast).toHaveText(label);
+  }
+  // Clamped at the top: another + keeps the 400% rung.
+  await zoomIn.click();
+  await page.waitForTimeout(200);
+  expect(await rung()).toBe(4);
+
+  // Walk back down and clamp at fit-page.
+  const down = /** @type {[string | number, string][]} */ ([
+    [3, "300%"],
+    [2, "200%"],
+    [1.5, "150%"],
+    [1.25, "125%"],
+    ["fit-width", "fit width"],
+    ["fit-page", "fit page"],
+  ]);
+  for (const [value, label] of down) {
+    await zoomOut.click();
+    await expect.poll(rung).toBe(value);
+    await expect(toast).toHaveText(label);
+  }
+  await zoomOut.click();
+  await page.waitForTimeout(200);
+  expect(await rung()).toBe("fit-page");
+
+  // The toast fades after the announcement.
+  await page.waitForTimeout(1600);
+  await expect(toast).not.toHaveClass(/show/);
+
+  // Ctrl+scroll steps the ladder one rung per gesture.
+  await page.mouse.move(640, 400);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(rung).toBe("fit-width");
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 120);
+  await page.keyboard.up("Control");
+  await expect.poll(rung).toBe("fit-page");
+
+  // A numeric rung survives a page turn — it re-resolves against the
+  // new spread's fit-width scale without changing rungs.
+  await zoomIn.click();
+  await expect.poll(rung).toBe("fit-width");
+  await zoomIn.click();
+  await expect.poll(rung).toBe(1.25);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("reader-dialog .position")).toHaveText(/Page 2/);
+  expect(await rung()).toBe(1.25);
 });
 
 test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
@@ -130,6 +208,20 @@ test("a PDF on a mobile viewport opens fit-width", async ({ page }) => {
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
+
+  // The mobile steppers walk the same ladder, with the same toast.
+  await page
+    .locator("reader-dialog .mobile-controls [aria-label='Zoom in']")
+    .click();
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+  await expect(page.locator("reader-dialog .zoom-toast")).toHaveClass(/show/);
+  await expect(page.locator("reader-dialog .zoom-toast")).toHaveText("125%");
+  await page
+    .locator("reader-dialog .mobile-controls [aria-label='Zoom out']")
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
 });
 
 test("the desktop reader's ℹ opens the detail sheet; Escape returns", async ({
@@ -152,6 +244,192 @@ test("the desktop reader's ℹ opens the detail sheet; Escape returns", async ({
   await page.keyboard.press("Escape");
   await expect(page.locator("reader-dialog .drawer")).toHaveCount(0);
   await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+});
+
+test("single-page mode: one page at a time, fit-width fills the container", async ({
+  page,
+}) => {
+  const spreadBtn = page.locator(
+    'reader-dialog .desktop-controls [aria-label="Two-page spread"]',
+  );
+  const singleBtn = page.locator(
+    'reader-dialog .desktop-controls [aria-label="Single page"]',
+  );
+  const rendererSpread = () =>
+    page.evaluate(() => {
+      const view = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("foliate-view");
+      return { spread: view?.renderer?.spread, width: view?.clientWidth ?? 0 };
+    });
+  const blobFrames = () =>
+    page.frames().filter((frame) => frame.url().startsWith("blob:")).length;
+  const section = async () =>
+    (await readerState(page))?.location?.section?.current;
+
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  await expect.poll(section).toBe(0);
+  await expect(spreadBtn).toHaveAttribute("aria-pressed", "true");
+
+  await singleBtn.click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("single");
+  await expect(singleBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(spreadBtn).toHaveAttribute("aria-pressed", "false");
+  // The renderer natively honors the rendition spread value.
+  expect((await rendererSpread()).spread).toBe("none");
+  // The position carries over; exactly one page renders.
+  await expect.poll(section).toBe(0);
+  await expect.poll(blobFrames).toBe(1);
+
+  // Page turns advance one page at a time — still a single page
+  // (the spread layout would show two).
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(section).toBe(1);
+  await expect.poll(blobFrames).toBe(1);
+
+  // fit-width fills the container with the single page: the canvas
+  // CSS width tracks the renderer width (one + step from the
+  // fit-page default lands on the fit-width rung).
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+  expect(frame).toBeTruthy();
+  const canvasWidth = frame
+    ? await frame.evaluate(
+        () =>
+          document.querySelector("canvas")?.getBoundingClientRect().width ?? 0,
+      )
+    : 0;
+  const rendererWidth = (await rendererSpread()).width;
+  expect(canvasWidth).toBeGreaterThan(rendererWidth - 8);
+  expect(canvasWidth).toBeLessThanOrEqual(rendererWidth + 2);
+
+  // Zoom steppers apply in single mode too.
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+
+  // Back to spread: the rendition value is restored and the spread
+  // shows two pages again, position kept.
+  await spreadBtn.click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("spread");
+  expect((await rendererSpread()).spread).toBeUndefined();
+  await expect.poll(section).toBe(1);
+  await expect.poll(blobFrames).toBe(2);
+});
+
+test("continuous mode scrolls through lazily-painted pages", async ({
+  page,
+}) => {
+  const probe = () =>
+    page.evaluate(() => {
+      const el = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("pdf-fallback");
+      const wrap = el?.shadowRoot?.querySelector(".scroll-wrap");
+      const slot = el?.shadowRoot?.querySelector(".page-slot");
+      return {
+        slots: el?.shadowRoot?.querySelectorAll(".page-slot").length ?? 0,
+        painted:
+          el?.shadowRoot?.querySelectorAll(".page-slot canvas").length ?? 0,
+        pageCount: el?.pageCount ?? 0,
+        wrapWidth: wrap?.clientWidth ?? 0,
+        slotWidth: slot?.getBoundingClientRect().width ?? 0,
+        indicator:
+          el?.shadowRoot?.querySelector(".page-indicator")?.textContent ?? "",
+      };
+    });
+
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+
+  // Wake the auto-hiding chrome before toolbar interactions that
+  // follow long waits (the fallback init exceeds the hide delay).
+  const wake = () => page.mouse.move(640, 300);
+
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Continuous scroll"]')
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("continuous");
+  await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
+  await expect(
+    page.locator(
+      'reader-dialog .desktop-controls [aria-label="Continuous scroll"]',
+    ),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  // The column lays out every page.
+  await expect.poll(async () => (await probe()).pageCount).toBeGreaterThan(0);
+  await expect
+    .poll(async () => (await probe()).slots)
+    .toBe((await probe()).pageCount);
+  expect((await probe()).pageCount).toBeGreaterThanOrEqual(3);
+
+  // fit-width makes tall pages, so the lazy window cannot cover the
+  // whole column: pages paint on approach, not up front (one +
+  // step from the fit-page default lands on the fit-width rung).
+  await wake();
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+  const initial = await probe();
+  expect(initial.painted).toBeGreaterThan(0);
+  expect(initial.painted).toBeLessThan(initial.slots);
+
+  // Page through with the keyboard: each press scrolls one page,
+  // and canvases paint as pages enter the lazy window (a page
+  // jumped over would never enter it — stepping is how both the
+  // keyboard pager and a reader move).
+  const last = (await probe()).pageCount;
+  expect(last).toBeGreaterThanOrEqual(3);
+  for (let n = 1; n < last; n++) {
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(async () => (await probe()).indicator)
+      .toContain(`Page ${n + 1} of`);
+    await expect
+      .poll(async () => (await probe()).painted)
+      .toBeGreaterThanOrEqual(n + 1);
+  }
+  expect((await probe()).painted).toBe((await probe()).slots);
+  expect((await probe()).painted).toBeGreaterThanOrEqual(3);
+  // The top-bar percentage tracks the fallback's page (the bottom
+  // bar is a foliate-mode fixture; the fallback carries its own
+  // pager indicator).
+  await wake();
+  await expect(page.locator("reader-dialog .pct")).toHaveText("100%");
+
+  // Zoom applies in continuous mode: the numeric zoom relayouts the
+  // column (fit-width filled the wrap; 1.25× the PDF's natural size
+  // is narrower) and the visible page repaints.
+  const fitWidthSlot = (await probe()).slotWidth;
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+  const zoomed = await probe();
+  expect(zoomed.slotWidth).toBeGreaterThan(100);
+  expect(zoomed.slotWidth).not.toBe(fitWidthSlot);
+  await expect.poll(async () => (await probe()).painted).toBeGreaterThan(0);
 });
 
 test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {

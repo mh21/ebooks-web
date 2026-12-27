@@ -141,6 +141,53 @@ the same flow through foliate's adapter over a vendored pdf.js,
 with a fallback pager on the same pdf.js if the adapter fails.
 Stale `ORIGINAL_*` rows are hidden entirely.
 
+## Fixed layout renders three ways, one per renderer path
+
+**Context.** The foliate fixed-layout renderer groups two-up
+spreads on wide viewports and has no continuous mode; a spread's
+fit-width halves each page, and desktop readers legitimately want
+single pages or scrolling.
+
+**Decision.** The desktop fixed-layout toolbar carries three
+mutually exclusive modes with `aria-pressed` state. Spread is the
+default (the renderer as-is). Single page mutates the parsed
+book's `rendition.spread` to `'none'` and re-opens the renderer —
+its own native path for a book that declares single pages — so
+fit-width scales one page to the container. Continuous swaps in
+the pdf.js fallback extended with a scrolling column:
+IntersectionObserver-lazy canvases per page, the dialog zoom
+applied as the slot scale, and a `page` event feeding the
+position bar (stored progress stays foliate-CFI only — the
+fallback reports in-memory positions, never writes). Mode
+switches route through spread index 0 before the target index:
+`goToSpread` early-returns on an unchanged index while the old
+spread's frames are still mounted. Mobile gets the same choice
+as a Paginated/Continuous section in the ⋮ sheet (portrait
+renders single pages, so spread is desktop-only).
+
+Zoom is a ladder, not a free scale: fit-page → fit-width →
+1.25× → 1.5× → 2× → 3× → 4×, the numeric rungs being
+viewport-relative multipliers of the fit-width scale (re-resolved
+per spread), walked by ± steppers on both breakpoints and by
+ctrl+scroll (one rung per accumulated gesture). The steppers are
+the only zoom control — a fading `role=status` toast naming the
+rung is the sole zoom-level display.
+
+A touch drag pans a zoomed page through the renderer's NATIVE
+scroll: `justify-content: safe center` on the fxl host (inline
+style beats its `:host` rule) and `place-items: safe center` on
+the fallback's canvas wrap un-do the flex/grid centering trap
+that makes start-edge overflow unreachable, the tap zones carry
+`touch-action: none`, and host-level pointer handlers (reading
+`composedPath()` — host listeners see shadow-internal events
+retargeted to the host) translate drags into native scrollBy
+with a decaying fling for momentum; the browser's native clamps
+bound it at the content edges. Below an 8 px movement threshold
+the gesture is a tap and the zone's click runs unchanged; a
+drag's trailing click is swallowed. Continuous mode keeps
+native scrolling — zones hidden, a tap on the content toggles
+the chrome, the scrub bar scrubs the column.
+
 ## Reading progress lives in localStorage only
 
 **Context.** The library directory is synced read-write by other

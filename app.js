@@ -711,6 +711,34 @@ function fmtRating(rating) {
 /** @typedef {"fit-width" | "fit-page" | number} ZoomMode */
 
 /**
+ * The fixed-layout zoom ladder: − walks toward context, + toward
+ * detail, clamped at both ends. The numeric rungs are viewport-
+ * relative multipliers of the fit-width scale, so the ladder behaves
+ * the same on any device and (re-resolved per spread) on any page.
+ * @type {readonly ("fit-page" | "fit-width" | number)[]}
+ */
+const ZOOM_LADDER = /** @type {const} */ ([
+  "fit-page",
+  "fit-width",
+  1.25,
+  1.5,
+  2,
+  3,
+  4,
+]);
+
+/**
+ * The ladder rung's toast label.
+ * @param {ZoomMode} mode
+ * @returns {string}
+ */
+function zoomRungLabel(mode) {
+  if (mode === "fit-page") return "fit page";
+  if (mode === "fit-width") return "fit width";
+  return `${Math.round(mode * 100)}%`;
+}
+
+/**
  * The paginator parses its max-inline-size with parseFloat — a bare
  * px number ("42rem" would render 42 px-wide scrolled text). Compute
  * px from rem so the browser font scale still applies; the board's
@@ -735,6 +763,8 @@ class PdfFallback extends LitElement {
     pageCount: { state: true },
     error: { state: true },
     rendering: { state: true },
+    mode: {},
+    pages: { state: true },
   };
 
   constructor() {
@@ -745,11 +775,20 @@ class PdfFallback extends LitElement {
     this.error = /** @type {string | null} */ (null);
     this.rendering = false;
     this.painted = false;
+    // "paged" renders one page at a time; "continuous" renders a
+    // lazily-painted scrolling column of all pages (the foliate
+    // fixed-layout renderer has no continuous mode).
+    this.mode = /** @type {"paged" | "continuous"} */ ("paged");
+    this.pages = /** @type {{width: number, height: number}[]} */ ([]);
     this.#doc = null;
     this.#zoom = /** @type {ZoomMode} */ ("fit-width");
     this.#renderToken = 0;
     this.#task = null;
     this.#painting = Promise.resolve();
+    this.#observer = null;
+    this.#paintedPages = new Set();
+    this.#paintEpoch = 0;
+    this.#pendingScroll = 0;
   }
 
   #doc =
@@ -761,10 +800,20 @@ class PdfFallback extends LitElement {
   #task = /** @type {{cancel: () => void} | null} */ (null);
   #painting = Promise.resolve();
   painted = false;
+  #observer = /** @type {IntersectionObserver | null} */ (null);
+  #paintedPages = new Set();
+  #paintEpoch = 0;
+  #pendingScroll = 0;
 
   async connectedCallback() {
     super.connectedCallback();
     this.#load().catch((error) => this.#fail(error));
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#observer?.disconnect();
+    this.#observer = null;
   }
 
   /**
@@ -772,22 +821,249 @@ class PdfFallback extends LitElement {
    */
   setZoom(mode) {
     this.#zoom = mode;
-    this.#render();
+    if (this.mode === "continuous") this.#relayoutContinuous();
+    else this.#render();
   }
 
   next() {
+    if (this.mode === "continuous") {
+      this.#scrollByPage(1);
+      return;
+    }
     if (this.page < this.pageCount) {
       this.page += 1;
       this.#render();
+      this.#reportPage();
     }
   }
 
   prev() {
+    if (this.mode === "continuous") {
+      this.#scrollByPage(-1);
+      return;
+    }
     if (this.page > 1) {
       this.page -= 1;
       this.#render();
+      this.#reportPage();
     }
   }
+
+  /**
+   * Jump the continuous column to a page (1-based), before or
+   * after the pages are laid out.
+   * @param {number} n
+   */
+  scrollToPage(n) {
+    if (this.mode !== "continuous") return;
+    const slot =
+      this.renderRoot?.querySelector(`.page-slot[data-page="${n}"]`) ?? null;
+    if (slot) {
+      slot.scrollIntoView({ block: "start" });
+      this.page = n;
+      this.#reportPage();
+    } else this.#pendingScroll = n;
+  }
+
+  /** Tell the host which page is showing (it updates the position). */
+  #reportPage() {
+    this.dispatchEvent(
+      new CustomEvent("page", { detail: this.page, bubbles: true }),
+    );
+  }
+
+  /**
+   * In continuous mode the tap zones are gone (they would block the
+   * native scroll); a tap on the content toggles the chrome, so the
+   * wrap reports taps to the dialog. The browser suppresses the
+   * click after a real pan gesture — only taps arrive here.
+   */
+  #onWrapTap = () => {
+    if (this.mode === "continuous")
+      this.dispatchEvent(
+        new CustomEvent("reader-tap", { bubbles: true, composed: true }),
+      );
+  };
+
+  /**
+   * @param {number} direction
+   */
+  #scrollByPage(direction) {
+    const slots = this.#slotList();
+    const current = slots.findIndex(
+      (slot) => Number(slot.dataset.page) === this.page,
+    );
+    const target = slots[current + direction];
+    if (target) this.scrollToPage(Number(target.dataset.page));
+  }
+
+  /**
+   * @returns {HTMLElement | null}
+   */
+  #wrap() {
+    const el = this.renderRoot?.querySelector(".scroll-wrap");
+    return el instanceof HTMLElement ? el : null;
+  }
+
+  /**
+   * @returns {HTMLElement[]}
+   */
+  #slotList() {
+    const wrap = this.#wrap();
+    return wrap
+      ? /** @type {HTMLElement[]} */ ([...wrap.querySelectorAll(".page-slot")])
+      : [];
+  }
+
+  /** Continuous mode: measure every page, lay out the column. */
+  async #initContinuous() {
+    const doc = /** @type {any} */ (this.#doc);
+    const sizes = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const base = (await doc.getPage(n)).getViewport({ scale: 1 });
+      sizes.push({ width: base.width, height: base.height });
+    }
+    this.pages = sizes;
+    await this.updateComplete;
+    this.#relayoutContinuous();
+    this.#observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries)
+          if (entry.isIntersecting)
+            this.#paintSlot(/** @type {HTMLElement} */ (entry.target));
+      },
+      { root: this.#wrap(), rootMargin: "150% 0px" },
+    );
+    for (const slot of this.#slotList()) this.#observer.observe(slot);
+    if (this.#pendingScroll) {
+      this.scrollToPage(this.#pendingScroll);
+      this.#pendingScroll = 0;
+    }
+  }
+
+  /**
+   * The resolved scale for one continuous-mode page. Ladder
+   * semantics: numeric rungs are multipliers of the fit-width scale.
+   * @param {number} baseWidth
+   * @param {number} baseHeight
+   * @returns {number}
+   */
+  #continuousScale(baseWidth, baseHeight) {
+    const wrap = this.#wrap();
+    const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
+    const cssHeight = Math.max(wrap?.clientHeight ?? 0, 1);
+    if (this.#zoom === "fit-width") return cssWidth / baseWidth;
+    if (this.#zoom === "fit-page")
+      return Math.min(cssWidth / baseWidth, cssHeight / baseHeight);
+    const rung = typeof this.#zoom === "number" ? this.#zoom : 1;
+    return rung * (cssWidth / baseWidth);
+  }
+
+  /** Re-size every slot for the current zoom and repaint the visible. */
+  #relayoutContinuous() {
+    const wrap = this.#wrap();
+    if (!wrap) return;
+    const ratio = wrap.scrollHeight ? wrap.scrollTop / wrap.scrollHeight : 0;
+    this.#paintEpoch++;
+    for (const slot of this.#slotList()) {
+      const size = this.pages[Number(slot.dataset.page) - 1];
+      if (!size) continue;
+      const scale = this.#continuousScale(size.width, size.height);
+      slot.style.width = `${size.width * scale}px`;
+      slot.style.height = `${size.height * scale}px`;
+    }
+    // Stale canvases carry the old zoom; the visible range repaints
+    // immediately, the rest stay blank for the observer to fill.
+    this.#paintedPages.clear();
+    for (const canvas of wrap.querySelectorAll("canvas")) canvas.remove();
+    wrap.scrollTop = ratio * wrap.scrollHeight;
+    this.#paintVisible();
+    // The observer only fires on intersection flips, but a slot that
+    // stays inside the margin window across the relayout still lost
+    // its canvas — re-observing forces fresh entries for every slot,
+    // repainting the whole margin band around the viewport.
+    if (this.#observer)
+      for (const slot of this.#slotList()) {
+        this.#observer.unobserve(slot);
+        this.#observer.observe(slot);
+      }
+  }
+
+  #paintVisible() {
+    const wrap = this.#wrap();
+    if (!wrap) return;
+    const wrapRect = wrap.getBoundingClientRect();
+    for (const slot of this.#slotList()) {
+      const rect = slot.getBoundingClientRect();
+      if (rect.bottom > wrapRect.top && rect.top < wrapRect.bottom)
+        this.#paintSlot(slot);
+    }
+  }
+
+  /**
+   * Lazily paint one continuous-mode slot; skipped when already
+   * painted or superseded by a newer zoom relayout.
+   * @param {HTMLElement} slot
+   */
+  async #paintSlot(slot) {
+    const n = Number(slot.dataset.page);
+    if (!this.#doc || this.#paintedPages.has(n)) return;
+    this.#paintedPages.add(n);
+    const epoch = this.#paintEpoch;
+    try {
+      const size = this.pages[n - 1];
+      if (!size) return;
+      const pdfPage = await /** @type {any} */ (this.#doc).getPage(n);
+      const scale = this.#continuousScale(size.width, size.height);
+      const ratio = window.devicePixelRatio || 1;
+      const viewport = pdfPage.getViewport({ scale: scale * ratio });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.style.width = `${viewport.width / ratio}px`;
+      canvas.style.height = `${viewport.height / ratio}px`;
+      await pdfPage.render({
+        canvasContext: /** @type {CanvasRenderingContext2D} */ (
+          canvas.getContext("2d")
+        ),
+        viewport,
+      }).promise;
+      if (epoch !== this.#paintEpoch || !slot.isConnected) return;
+      slot.replaceChildren(canvas);
+      this.painted = true;
+    } catch (error) {
+      this.#paintedPages.delete(n);
+      if (!this.#isCancel(error)) this.#fail(error);
+    }
+  }
+
+  /** Track the page at the top of the continuous viewport. */
+  #onScroll = () => {
+    const wrap = this.#wrap();
+    if (!wrap) return;
+    // At the very bottom the last page's top cannot reach the
+    // viewport top (the scroll range ends short) — report it.
+    if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 2) {
+      const last = this.pageCount;
+      if (last && this.page !== last) {
+        this.page = last;
+        this.#reportPage();
+      }
+      return;
+    }
+    const top = wrap.getBoundingClientRect().top;
+    for (const slot of this.#slotList()) {
+      const rect = slot.getBoundingClientRect();
+      if (rect.top <= top + 4 && rect.bottom > top + 4) {
+        const n = Number(slot.dataset.page);
+        if (n !== this.page) {
+          this.page = n;
+          this.#reportPage();
+        }
+        break;
+      }
+    }
+  };
 
   async #load() {
     const { getDocument, GlobalWorkerOptions } = await import(PDFJS_URL);
@@ -800,7 +1076,8 @@ class PdfFallback extends LitElement {
     }).promise;
     this.#doc = doc;
     this.pageCount = doc.numPages;
-    await this.#render();
+    if (this.mode === "continuous") await this.#initContinuous();
+    else await this.#render();
   }
 
   /**
@@ -870,12 +1147,14 @@ class PdfFallback extends LitElement {
       const base = pdfPage.getViewport({ scale: 1 });
       const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
       const cssHeight = Math.max(wrap?.clientHeight ?? 0, 1);
+      // Ladder semantics: numeric rungs are multipliers of the
+      // fit-width scale, not absolute pdf.js scales.
       const zoom =
         this.#zoom === "fit-width"
           ? cssWidth / base.width
           : this.#zoom === "fit-page"
             ? Math.min(cssWidth / base.width, cssHeight / base.height)
-            : this.#zoom;
+            : this.#zoom * (cssWidth / base.width);
       const ratio = window.devicePixelRatio || 1;
       const viewport = pdfPage.getViewport({ scale: zoom * ratio });
       canvas.width = viewport.width;
@@ -905,6 +1184,29 @@ class PdfFallback extends LitElement {
   render() {
     if (this.error) {
       return html`<div class="fallback-error" role="alert">${this.error}</div>`;
+    }
+    if (this.mode === "continuous") {
+      return html`
+        <div
+          class="scroll-wrap"
+          @scroll=${this.#onScroll}
+          @click=${this.#onWrapTap}
+        >
+          ${this.pages.map(
+            (size, index) =>
+              html`<div
+                class="page-slot"
+                data-page=${index + 1}
+                style="width:${size.width}px;height:${size.height}px"
+              ></div>`,
+          )}
+        </div>
+        <div class="pager">
+          <span class="page-indicator">
+            Page ${this.page} of ${this.pageCount || "?"}
+          </span>
+        </div>
+      `;
     }
     return html`
       <div class="canvas-wrap">
@@ -947,11 +1249,31 @@ class PdfFallback extends LitElement {
       min-height: 0;
       overflow: auto;
       display: grid;
-      place-items: center;
+      /* safe center keeps zoomed overflow natively scrollable on
+      both axes (plain center clips the start edges). */
+      place-items: safe center;
       padding: 1rem;
     }
     canvas {
       box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
+    }
+    .scroll-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1rem;
+      padding: 1rem;
+    }
+    .page-slot {
+      flex-shrink: 0;
+      background: white;
+      box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
+    }
+    .page-slot canvas {
+      display: block;
     }
     .pager {
       display: flex;
@@ -1041,6 +1363,7 @@ class ReaderDialog extends LitElement {
     themeState: { state: true },
     fallback: { state: true },
     zoomMode: { state: true },
+    layoutMode: { state: true },
     sheetOpen: { state: true },
     detailOpen: { state: true },
   };
@@ -1075,6 +1398,9 @@ class ReaderDialog extends LitElement {
     this.themeState = storedTheme();
     this.fallback = false;
     this.zoomMode = /** @type {ZoomMode} */ ("fit-width");
+    this.layoutMode = /** @type {"spread" | "single" | "continuous"} */ (
+      "spread"
+    );
     this.sheetOpen = false;
     this.detailOpen = false;
 
@@ -1088,6 +1414,8 @@ class ReaderDialog extends LitElement {
     this.#hideTimer = 0;
     this.#columnsTouched = false;
     this.#searchTimer = 0;
+    this.#renditionSpread = null;
+    this.#renditionCaptured = false;
     const prefs = readPrefs();
     this.fontSize = prefs.fontSize ?? 100;
     this.flow = prefs.flow ?? "paginated";
@@ -1107,6 +1435,24 @@ class ReaderDialog extends LitElement {
   #searchTimer;
   #scrubTimer = 0;
   #generation = 0;
+  #renditionSpread = /** @type {string | null} */ (null);
+  #renditionCaptured = false;
+  #wheelAcc = 0;
+  #wheelAt = 0;
+  #toastTimer = 0;
+  #panState = /** @type {{
+    surface: HTMLElement,
+    zone: Element,
+    pointerId: number,
+    x: number,
+    y: number,
+    moved: boolean,
+    vx: number,
+    vy: number,
+    t: number,
+  } | null} */ (null);
+  #flingRAF = 0;
+  #swallowClick = false;
   #narrowQuery = matchMedia("(max-width: 699px)");
   #coarseQuery = matchMedia("(pointer: coarse)");
 
@@ -1120,6 +1466,11 @@ class ReaderDialog extends LitElement {
     document.addEventListener("ebooks-theme", this.#syncTheme);
     document.addEventListener("visibilitychange", this.#onVisibility);
     window.addEventListener("pagehide", this.#releaseWakeLock);
+    this.addEventListener("pointerdown", this.#onPanStart);
+    this.addEventListener("pointermove", this.#onPanMove);
+    this.addEventListener("pointerup", this.#onPanEnd);
+    this.addEventListener("pointercancel", this.#onPanEnd);
+    this.addEventListener("click", this.#swallowPanClick, true);
     this.#narrowQuery.addEventListener("change", this.#onBreakpoint);
     this.#coarseQuery.addEventListener("change", this.#onBreakpoint);
   }
@@ -1130,6 +1481,11 @@ class ReaderDialog extends LitElement {
     document.removeEventListener("ebooks-theme", this.#syncTheme);
     document.removeEventListener("visibilitychange", this.#onVisibility);
     window.removeEventListener("pagehide", this.#releaseWakeLock);
+    this.removeEventListener("pointerdown", this.#onPanStart);
+    this.removeEventListener("pointermove", this.#onPanMove);
+    this.removeEventListener("pointerup", this.#onPanEnd);
+    this.removeEventListener("pointercancel", this.#onPanEnd);
+    this.removeEventListener("click", this.#swallowPanClick, true);
     this.#narrowQuery.removeEventListener("change", this.#onBreakpoint);
     this.#coarseQuery.removeEventListener("change", this.#onBreakpoint);
   }
@@ -1168,6 +1524,11 @@ class ReaderDialog extends LitElement {
     this.zoomMode = this.narrow
       ? /** @type {ZoomMode} */ ("fit-width")
       : /** @type {ZoomMode} */ ("fit-page");
+    this.layoutMode = /** @type {"spread" | "single" | "continuous"} */ (
+      "spread"
+    );
+    this.#renditionSpread = null;
+    this.#renditionCaptured = false;
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
       this.#file = await this.#fetchBook(bookUrl(record, entry), entry, token);
@@ -1214,6 +1575,10 @@ class ReaderDialog extends LitElement {
     this.sheetOpen = false;
     this.detailOpen = false;
     clearTimeout(this.#hideTimer);
+    clearTimeout(this.#toastTimer);
+    cancelAnimationFrame(this.#flingRAF);
+    this.#flingRAF = 0;
+    this.#panState = null;
     this.dispatchEvent(new CustomEvent("closed", { bubbles: true }));
   }
 
@@ -1282,7 +1647,17 @@ class ReaderDialog extends LitElement {
       this.#toc = view.book.toc ?? [];
       this.#applyLayout();
       this.#applyStyles();
-      if (this.fixed) this.#setZoom(this.zoomMode);
+      if (this.fixed) {
+        // The fxl host's own :host { justify-content: center } has the
+        // flexbox centering trap: overflow toward the start edge is
+        // unreachable by native scroll. safe center falls back to
+        // start alignment when the content overflows, so the whole
+        // zoomed spread stays natively scrollable (the vertical axis
+        // already escapes the trap via the frames' margin-block:
+        // auto). The pan gesture drives this native scroll.
+        view.renderer.style.justifyContent = "safe center";
+        this.#setZoom(this.zoomMode);
+      }
       const record = /** @type {{record: BookRecord, entry: FormatEntry}} */ (
         this.#target
       ).record;
@@ -1312,6 +1687,8 @@ class ReaderDialog extends LitElement {
       throw error;
     }
     // The book is rendered: the parse spinner yields to the reader.
+    if (this.fixed && this.layoutMode === "single")
+      await this.#applySpreadRendition();
     this.state = "open";
     this.#showChrome();
     this.#acquireWakeLock();
@@ -1348,6 +1725,84 @@ class ReaderDialog extends LitElement {
     this.#fallbackEl()?.setZoom(this.zoomMode);
     this.#showChrome();
     this.#acquireWakeLock();
+  }
+
+  /**
+   * Switch the fixed-layout rendering mode. Spread and single both
+   * run through the foliate renderer's own rendition handling
+   * (spread: 'none' groups every section as a single page — the
+   * same code path a book's OPF declares); continuous swaps in the
+   * pdf.js fallback's scrolling column, which starts at the page
+   * the reader is on.
+   * @param {"spread" | "single" | "continuous"} mode
+   * @returns {Promise<void>}
+   */
+  async #setLayout(mode) {
+    if (!this.fixed || this.layoutMode === mode) return;
+    this.layoutMode = mode;
+    if (mode === "continuous") {
+      const at = (this.location?.section?.current ?? 0) + 1;
+      this.#teardownViewOnly();
+      this.fallback = true;
+      await this.updateComplete;
+      const fallback = this.#fallbackEl();
+      fallback?.setZoom(this.zoomMode);
+      fallback?.scrollToPage(at);
+      return;
+    }
+    if (this.fallback) {
+      // Back to foliate: rebuild the view from the in-memory file.
+      // The fresh parse resumes the stored foliate position — the
+      // relocate right before this switch wrote it.
+      const token = ++this.#generation;
+      this.fallback = false;
+      this.state = "loading";
+      this.phase = "parse";
+      await this.updateComplete;
+      try {
+        await this.#openView(token);
+      } catch (error) {
+        if (token !== this.#generation) return;
+        this.error = error instanceof Error ? error.message : String(error);
+        this.state = "error";
+      }
+      return;
+    }
+    await this.#applySpreadRendition();
+  }
+
+  /**
+   * Apply the current layout mode to the foliate fixed-layout
+   * renderer through its public API: mutate the book's rendition
+   * spread value, re-open the renderer (it recomputes the spreads),
+   * and navigate back to the current page. The two-step navigation
+   * matters: goToSpread early-returns on an unchanged index while
+   * the old spread's frames are still mounted, so route through
+   * index 0 whenever the target differs.
+   * @returns {Promise<void>}
+   */
+  async #applySpreadRendition() {
+    const view = this.#view;
+    const book = view?.book;
+    if (!view || !book || !this.fixed) return;
+    // Capture the pristine spread value once per open — the pristine
+    // value itself is nullish (the PDF adapter sets no spread key),
+    // so the capture needs its own flag.
+    if (!this.#renditionCaptured) {
+      this.#renditionSpread = book.rendition?.spread ?? null;
+      this.#renditionCaptured = true;
+    }
+    const desired =
+      this.layoutMode === "single"
+        ? "none"
+        : (this.#renditionSpread ?? undefined);
+    if ((book.rendition?.spread ?? null) === desired) return;
+    const at = this.location?.section?.current ?? 0;
+    book.rendition = { ...book.rendition, spread: desired };
+    view.renderer.open(book);
+    await view.renderer.goTo({ index: 0 }).catch(() => {});
+    if (at > 0) await view.renderer.goTo({ index: at }).catch(() => {});
+    this.#setZoom(this.zoomMode);
   }
 
   /**
@@ -1405,28 +1860,110 @@ class ReaderDialog extends LitElement {
       this.#fallbackEl()?.setZoom(mode);
       return;
     }
-    this.#view?.renderer.setAttribute("zoom", String(mode));
+    // The fit rungs are renderer-native strings; the numeric rungs
+    // are viewport-relative multipliers that resolve against the
+    // current spread's fit-width scale.
+    const scale =
+      typeof mode === "number" ? this.#fxlFitWidthScale() * mode : mode;
+    this.#view?.renderer.setAttribute("zoom", String(scale));
   }
 
   /**
+   * The foliate fixed-layout fit-width scale for the current spread:
+   * the renderer width over the combined width of the mounted,
+   * visible page frames (portrait rendering hides the non-target
+   * frame's wrapper, blank frames carry no viewport meta).
+   * @returns {number}
+   */
+  #fxlFitWidthScale() {
+    const renderer = this.#view?.renderer;
+    if (!renderer) return 1;
+    const containerWidth = renderer.getBoundingClientRect().width || 1;
+    let pageWidth = 0;
+    for (const { doc } of renderer.getContents?.() ?? []) {
+      const meta =
+        doc?.querySelector('meta[name="viewport"]')?.getAttribute("content") ??
+        "";
+      const width = Number((/width=([\d.]+)/.exec(meta) ?? [])[1]);
+      if (!width) continue;
+      const wrap = doc.defaultView?.frameElement?.parentElement;
+      if (wrap && getComputedStyle(wrap).display === "none") continue;
+      pageWidth += width;
+    }
+    return pageWidth ? containerWidth / pageWidth : 1;
+  }
+
+  /**
+   * Walk the zoom ladder one rung; clamped presses change nothing.
    * @param {number} direction 1 zooms in, -1 zooms out.
    */
   #bumpZoom(direction) {
-    const current = typeof this.zoomMode === "number" ? this.zoomMode : 1;
-    const next = direction > 0 ? current * 1.25 : current / 1.25;
-    this.#setZoom(Math.min(5, Math.max(0.25, Number(next.toFixed(3)))));
+    let index = ZOOM_LADDER.indexOf(this.zoomMode);
+    if (index === -1) index = 1;
+    const next =
+      ZOOM_LADDER[
+        Math.min(ZOOM_LADDER.length - 1, Math.max(0, index + direction))
+      ];
+    if (next === this.zoomMode) return;
+    this.#setZoom(next);
+    this.#showZoomToast();
   }
 
+  /**
+   * Ctrl+scroll steps the ladder like the steppers: one rung per
+   * accumulated gesture, so a trackpad burst or a mouse notch both
+   * land on a single rung.
+   */
   #onWheel = (/** @type {WheelEvent} */ event) => {
     if (!this.fixed || !event.ctrlKey || this.state !== "open") return;
     event.preventDefault();
-    this.#bumpZoom(event.deltaY < 0 ? 1 : -1);
+    const now = Date.now();
+    if (now - this.#wheelAt > 400) this.#wheelAcc = 0;
+    this.#wheelAt = now;
+    this.#wheelAcc += event.deltaY;
+    if (Math.abs(this.#wheelAcc) >= 80) {
+      this.#bumpZoom(this.#wheelAcc < 0 ? 1 : -1);
+      this.#wheelAcc = 0;
+    }
   };
+
+  /**
+   * The toast is the only zoom-level display: a fading pill that
+   * names the rung, announced to assistive tech via role=status.
+   */
+  #showZoomToast() {
+    const el = this.renderRoot?.querySelector(".zoom-toast");
+    if (!(el instanceof HTMLElement)) return;
+    el.textContent = zoomRungLabel(this.zoomMode);
+    el.classList.remove("show");
+    // The reflow restarts the appear; the timer fades it out.
+    void el.offsetWidth;
+    el.classList.add("show");
+    clearTimeout(this.#toastTimer);
+    this.#toastTimer = setTimeout(() => el.classList.remove("show"), 1200);
+  }
 
   #onFallbackError = (/** @type {CustomEvent<string>} */ event) => {
     this.error = event.detail;
     this.fallback = false;
     this.state = "error";
+  };
+
+  /**
+   * The fallback pager's page reports flow into the position bar.
+   * In-memory only: the stored foliate CFI stays authoritative for
+   * the next open (a null-CFI progress write would read as stale).
+   * @param {CustomEvent<number>} event
+   */
+  #onFallbackPage = (event) => {
+    const fallback = this.#fallbackEl();
+    const total = fallback?.pageCount ?? 0;
+    if (!total || !event.detail) return;
+    this.location = {
+      ...(this.location ?? { cfi: "", fraction: 0 }),
+      section: { current: event.detail - 1, total },
+      fraction: event.detail / total,
+    };
   };
 
   /** Paginator attributes per breakpoint; fixed layout ignores these. */
@@ -1483,6 +2020,13 @@ class ReaderDialog extends LitElement {
     const record = this.#target?.record;
     if (record)
       writeProgress(record.uuid, event.detail.cfi, event.detail.fraction);
+    // A numeric rung is viewport-relative, so a new spread re-resolves
+    // it against its own pages (the rung itself is unchanged).
+    if (this.fixed && !this.fallback && typeof this.zoomMode === "number")
+      this.#view?.renderer.setAttribute(
+        "zoom",
+        String(this.#fxlFitWidthScale() * this.zoomMode),
+      );
   };
 
   #onLoad = (
@@ -1682,6 +2226,113 @@ class ReaderDialog extends LitElement {
     else clearTimeout(this.#hideTimer);
   }
 
+  /**
+   * The scrollable element a touch drag pans: the fxl renderer host
+   * (its own overflow: auto) or the paged fallback's canvas wrap.
+   * Continuous mode never gets here — it scrolls natively.
+   * @returns {HTMLElement | null}
+   */
+  #panSurface() {
+    if (this.fallback) {
+      const wrap =
+        this.#fallbackEl()?.shadowRoot?.querySelector(".canvas-wrap");
+      return wrap instanceof HTMLElement ? wrap : null;
+    }
+    const renderer = this.#view?.renderer;
+    return renderer instanceof HTMLElement ? renderer : null;
+  }
+
+  /**
+   * Touch drag pans the zoomed page through the surface's NATIVE
+   * scroll (the browser clamps at the content edges, no
+   * rubber-banding); a release with velocity adds a decaying fling
+   * for momentum. A drag that stays under the 8 px threshold is a
+   * tap: the zone's click runs as before, and a drag's trailing
+   * click is swallowed. Zones carry touch-action: none so the
+   * browser never races this with its own gesture.
+   */
+  #onPanStart = (/** @type {PointerEvent} */ event) => {
+    this.#swallowClick = false;
+    if (!this.coarse || !this.fixed || this.state !== "open") return;
+    if (this.layoutMode === "continuous") return;
+    // Host-level listeners see shadow-internal events retargeted to
+    // the host; composedPath() exposes the original target.
+    const first = event.composedPath()[0];
+    const zone = first instanceof Element ? first.closest(".tapzone") : null;
+    if (!zone) return;
+    const surface = this.#panSurface();
+    if (!surface) return;
+    cancelAnimationFrame(this.#flingRAF);
+    this.#flingRAF = 0;
+    this.#panState = {
+      surface,
+      zone,
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      vx: 0,
+      vy: 0,
+      t: Date.now(),
+    };
+    zone.setPointerCapture?.(event.pointerId);
+  };
+
+  #onPanMove = (/** @type {PointerEvent} */ event) => {
+    const pan = this.#panState;
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    const dx = event.clientX - pan.x;
+    const dy = event.clientY - pan.y;
+    if (!pan.moved && Math.hypot(dx, dy) < 8) return;
+    pan.moved = true;
+    const now = Date.now();
+    const dt = Math.max(1, now - pan.t);
+    // px/ms, smoothed; the content moves against the finger.
+    pan.vx = pan.vx * 0.6 - (dx / dt) * 0.4;
+    pan.vy = pan.vy * 0.6 - (dy / dt) * 0.4;
+    pan.surface.scrollLeft -= dx;
+    pan.surface.scrollTop -= dy;
+    pan.x = event.clientX;
+    pan.y = event.clientY;
+    pan.t = now;
+  };
+
+  #onPanEnd = (/** @type {PointerEvent} */ event) => {
+    const pan = this.#panState;
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    this.#panState = null;
+    if (!pan.moved) return;
+    this.#swallowClick = true;
+    // Momentum: continue the native scroll, decaying; the native
+    // clamps end it at the content edges.
+    let vx = pan.vx * 16;
+    let vy = pan.vy * 16;
+    if (Math.hypot(vx, vy) < 1) return;
+    const step = () => {
+      vx *= 0.92;
+      vy *= 0.92;
+      const surface = pan.surface;
+      const before = surface.scrollLeft + surface.scrollTop;
+      surface.scrollLeft += vx;
+      surface.scrollTop += vy;
+      const moved = surface.scrollLeft + surface.scrollTop !== before;
+      if (Math.hypot(vx, vy) < 0.4 || !moved) {
+        this.#flingRAF = 0;
+        return;
+      }
+      this.#flingRAF = requestAnimationFrame(step);
+    };
+    this.#flingRAF = requestAnimationFrame(step);
+  };
+
+  /** A drag's trailing click is not a tap. */
+  #swallowPanClick = (/** @type {Event} */ event) => {
+    if (!this.#swallowClick) return;
+    this.#swallowClick = false;
+    event.stopPropagation();
+    event.preventDefault();
+  };
+
   #cycleFlow() {
     this.flow = this.flow === "paginated" ? "scrolled" : "paginated";
     writePrefs({ flow: this.flow });
@@ -1782,12 +2433,33 @@ class ReaderDialog extends LitElement {
     this.#armHide();
   }
 
+  /**
+   * A scrub lands on a position: the foliate view navigates by
+   * fraction; the continuous fallback scrolls to the page the
+   * fraction names.
+   * @param {number} value
+   */
+  #scrubTo(value) {
+    if (!Number.isFinite(value)) return;
+    if (this.fallback) {
+      const fallback = this.#fallbackEl();
+      if (this.layoutMode === "continuous" && fallback?.pageCount)
+        fallback.scrollToPage(
+          Math.min(
+            fallback.pageCount,
+            Math.max(1, Math.ceil(value * fallback.pageCount)),
+          ),
+        );
+      return;
+    }
+    if (this.#view) this.#nav(this.#view.goToFraction(value));
+  }
+
   #onScrub = (/** @type {Event} */ event) => {
     const value = parseFloat(
       /** @type {HTMLInputElement} */ (event.target).value,
     );
-    if (Number.isFinite(value) && this.#view)
-      this.#nav(this.#view.goToFraction(value));
+    this.#scrubTo(value);
   };
 
   /** Throttled drag scrubbing: navigate after the drag settles. */
@@ -1797,9 +2469,7 @@ class ReaderDialog extends LitElement {
     if (!Number.isFinite(value)) return;
     input.style.setProperty("--progress", String(value));
     clearTimeout(this.#scrubTimer);
-    this.#scrubTimer = setTimeout(() => {
-      if (this.#view) this.#nav(this.#view.goToFraction(value));
-    }, 200);
+    this.#scrubTimer = setTimeout(() => this.#scrubTo(value), 200);
   };
 
   /** The release: commit the drag position immediately. */
@@ -1904,7 +2574,12 @@ class ReaderDialog extends LitElement {
           this.fallback && this.#file
             ? html`<pdf-fallback
                 .file=${this.#file}
+                .mode=${
+                  this.layoutMode === "continuous" ? "continuous" : "paged"
+                }
                 @fallback-error=${this.#onFallbackError}
+                @page=${this.#onFallbackPage}
+                @reader-tap=${() => this.#toggleChrome()}
               ></pdf-fallback>`
             : html`<div class="stage"></div>`
         }
@@ -1975,7 +2650,10 @@ class ReaderDialog extends LitElement {
       : `${loc ? `Loc ${loc.current} / ${loc.total} · ` : ""}${pct}%`;
     return html`
       ${
-        this.coarse
+        // Continuous mode scrolls natively: the zones would block the
+        // scroll surface, so a tap on the content itself toggles the
+        // chrome (the fallback's reader-tap event).
+        this.coarse && this.layoutMode !== "continuous"
           ? html`<div
                 class="tapzone left"
                 data-tapzone="left"
@@ -2110,21 +2788,30 @@ class ReaderDialog extends LitElement {
             this.fixed
               ? html`<button
                     class="control"
-                    aria-label="Fit width"
-                    title="Fit width"
-                    aria-pressed=${this.zoomMode === "fit-width"}
-                    @click=${() => this.#setZoom("fit-width")}
+                    aria-label="Two-page spread"
+                    title="Two-page spread"
+                    aria-pressed=${this.layoutMode === "spread"}
+                    @click=${() => this.#setLayout("spread")}
                   >
-                    W
+                    Spread
                   </button>
                   <button
                     class="control"
-                    aria-label="Fit page"
-                    title="Fit page"
-                    aria-pressed=${this.zoomMode === "fit-page"}
-                    @click=${() => this.#setZoom("fit-page")}
+                    aria-label="Single page"
+                    title="Single page"
+                    aria-pressed=${this.layoutMode === "single"}
+                    @click=${() => this.#setLayout("single")}
                   >
-                    P
+                    Single
+                  </button>
+                  <button
+                    class="control"
+                    aria-label="Continuous scroll"
+                    title="Continuous scroll"
+                    aria-pressed=${this.layoutMode === "continuous"}
+                    @click=${() => this.#setLayout("continuous")}
+                  >
+                    Scroll
                   </button>
                   <button
                     class="control"
@@ -2249,6 +2936,28 @@ class ReaderDialog extends LitElement {
                 </button>`
         }
         ${
+          // Fixed layout's mobile layout choices (the desktop toolbar
+          // carries its own Spread/Single/Scroll control): portrait
+          // renders single pages, so paginated is one choice here.
+          this.fixed
+            ? html`<button
+                  class="control"
+                  aria-pressed=${this.layoutMode !== "continuous"}
+                  @click=${() => this.#sheetAction(() => this.#setLayout("spread"))}
+                >
+                  Paginated
+                </button>
+                <button
+                  class="control"
+                  aria-pressed=${this.layoutMode === "continuous"}
+                  @click=${() =>
+                    this.#sheetAction(() => this.#setLayout("continuous"))}
+                >
+                  Continuous scroll
+                </button>`
+            : nothing
+        }
+        ${
           VERSION || DEPLOY_DATE
             ? html`<div class="sheet-version">
                 ${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}
@@ -2325,7 +3034,9 @@ class ReaderDialog extends LitElement {
         </div>
       </div>
       ${
-        this.fallback
+        // Continuous mode keeps the mobile scrub bar (it scrubs the
+        // fallback's column); the paged fallback hides it as before.
+        this.fallback && this.layoutMode !== "continuous"
           ? nothing
           : this.narrow
             ? html`<footer
@@ -2419,6 +3130,7 @@ class ReaderDialog extends LitElement {
             ></book-drawer>`
           : nothing
       }
+      <div class="zoom-toast" role="status"></div>
     `;
   }
 
@@ -2474,6 +3186,8 @@ class ReaderDialog extends LitElement {
     }
     .tapzone[data-active] {
       pointer-events: auto;
+      /* The pan gesture owns drags here; taps still click. */
+      touch-action: none;
     }
     .toolbar {
       position: absolute;
@@ -2680,10 +3394,36 @@ class ReaderDialog extends LitElement {
     }
     /* The active fit mode reads as a pressed toggle, not a text
     label. */
-    .desktop-controls .control[aria-pressed="true"] {
+    .desktop-controls .control[aria-pressed="true"],
+    .sheet .control[aria-pressed="true"] {
       background: color-mix(in srgb, var(--accent) 18%, transparent);
       color: var(--accent);
       box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    /* The zoom rung's fading pill — the only zoom-level display. */
+    .zoom-toast {
+      position: absolute;
+      inset-block-end: max(3.5rem, env(safe-area-inset-bottom));
+      inset-inline: 0;
+      margin-inline: auto;
+      width: max-content;
+      max-width: 80%;
+      padding: 0.35rem 1.1rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.3);
+      font-size: 0.95rem;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 30;
+      transition: opacity 0.35s;
+    }
+    .zoom-toast.show {
+      opacity: 1;
+      transition: none;
     }
     .toc {
       position: absolute;

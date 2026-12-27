@@ -12,6 +12,7 @@ import {
   readerTextWidth,
   routeFixture,
   routeVersioned,
+  smallestPdf,
   test,
   waitForReaderOpen,
 } from "./helpers.js";
@@ -462,4 +463,201 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
   await expect
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(true);
+});
+
+test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await waitForReaderOpen(page);
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+
+  // The sheet shows exactly the two layout choices for a PDF; the
+  // reflowable-only entries stay hidden.
+  await page.locator("reader-dialog .more-toggle").click();
+  const sheet = page.locator("reader-dialog .sheet.open");
+  await expect(sheet).toBeVisible();
+  await expect(
+    sheet.locator(".control", { hasText: "Paginated" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    sheet.locator(".control", { hasText: "Continuous scroll" }),
+  ).toHaveAttribute("aria-pressed", "false");
+  await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(0);
+  await expect(sheet.locator(".control", { hasText: "Cols:" })).toHaveCount(0);
+
+  // Toggle to continuous: the sheet auto-closes, the fallback engages,
+  // and the tap zones are gone (native scrolling owns the surface).
+  await sheet.locator(".control", { hasText: "Continuous scroll" }).click();
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("continuous");
+  await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
+  await expect(page.locator("reader-dialog [data-tapzone]")).toHaveCount(0);
+
+  // The scrub bar renders in continuous mode and scrubs the column.
+  const indicator = page.locator("reader-dialog .page-indicator");
+  await expect(indicator).toContainText(/Page 1 of \d+/);
+  const total = Number((await indicator.innerText()).split("of")[1]?.trim());
+  await page.locator("reader-dialog .scrubber").fill("0.9");
+  await expect
+    .poll(async () => (await indicator.innerText()).trim())
+    .toContain(`Page ${Math.ceil(0.9 * total)} of ${total}`);
+
+  // Scrolling walks the pages.
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => {
+      const wrap = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("pdf-fallback")
+        ?.shadowRoot?.querySelector(".scroll-wrap");
+      wrap?.scrollBy({ top: wrap.clientHeight });
+    });
+    await page.waitForTimeout(500);
+  }
+  await expect
+    .poll(async () =>
+      Number((await indicator.innerText()).match(/Page (\d+)/)?.[1] ?? 0),
+    )
+    .toBeGreaterThanOrEqual(3);
+
+  // A tap on the content toggles the chrome (the zones' replacement).
+  const chromeBefore = (await readerState(page))?.chromeVisible;
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(!chromeBefore);
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(chromeBefore);
+
+  // Back to paginated: the zones return and page again.
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control", { hasText: "Paginated" })
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("spread");
+  await expect
+    .poll(async () => (await readerState(page))?.fallback)
+    .toBe(false);
+  await expect(page.locator("reader-dialog [data-tapzone]")).toHaveCount(3);
+  const section = (await readerState(page))?.location?.section?.current ?? 0;
+  await page.touchscreen.tap(330, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.location?.section?.current)
+    .toBeGreaterThan(section);
+});
+
+test("the reflowable sheet carries no layout section", async ({ page }) => {
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await page.locator("reader-dialog .more-toggle").click();
+  const sheet = page.locator("reader-dialog .sheet.open");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(".control", { hasText: "Paginated" })).toHaveCount(
+    0,
+  );
+  await expect(
+    sheet.locator(".control", { hasText: "Continuous scroll" }),
+  ).toHaveCount(0);
+  await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(1);
+});
+
+test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await waitForReaderOpen(page);
+  const scroll = () =>
+    page.evaluate(() => {
+      const view = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("foliate-view");
+      return {
+        left: view?.renderer?.scrollLeft ?? -1,
+        top: view?.renderer?.scrollTop ?? -1,
+      };
+    });
+
+  // Zoom past fit: the 2x rung overflows both axes (three +
+  // steps from the fit-width mobile default).
+  for (let i = 0; i < 3; i++)
+    await page
+      .locator("reader-dialog .mobile-controls [aria-label='Zoom in']")
+      .click();
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(2);
+
+  // A drag from a zone pans both axes.
+  await page.mouse.move(300, 500);
+  await page.mouse.down();
+  await page.mouse.move(200, 380, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const panned = await scroll();
+  expect(panned.left).toBeGreaterThan(10);
+  expect(panned.top).toBeGreaterThan(10);
+
+  // Clamped: dragging far past the edge stops at the content bound,
+  // and a second far drag cannot exceed it.
+  const dragFar = async () => {
+    await page.mouse.move(300, 500);
+    await page.mouse.down();
+    await page.mouse.move(2900, 2900, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(900);
+  };
+  await dragFar();
+  const atEnd = await scroll();
+  await dragFar();
+  const clamped = await scroll();
+  expect(clamped.left).toBe(atEnd.left);
+  expect(clamped.top).toBe(atEnd.top);
+
+  // A below-threshold touch on the center zone still toggles chrome.
+  const chromeBefore = (await readerState(page))?.chromeVisible;
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(!chromeBefore);
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(chromeBefore);
+
+  // At the fit-page rung nothing overflows: a drag moves nothing...
+  for (let i = 0; i < 5; i++)
+    await page
+      .locator("reader-dialog .mobile-controls [aria-label='Zoom out']")
+      .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-page");
+  await page.waitForTimeout(300);
+  const before = await scroll();
+  await page.mouse.move(300, 500);
+  await page.mouse.down();
+  await page.mouse.move(210, 390, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const after = await scroll();
+  expect(after.left).toBe(before.left);
+  expect(after.top).toBe(before.top);
+
+  // ...and a tap still pages.
+  const section = (await readerState(page))?.location?.section?.current ?? 0;
+  await page.touchscreen.tap(330, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.location?.section?.current)
+    .toBeGreaterThan(section);
 });

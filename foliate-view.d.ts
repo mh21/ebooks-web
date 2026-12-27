@@ -57,6 +57,15 @@ interface FoliateTarget {
 /** The book object view.open() produces; only the consumed subset. */
 interface FoliateBook {
   toc?: FoliateTocItem[] | null;
+  /**
+   * The parsed rendition; the PDF adapter sets layout
+   * 'pre-paginated' with no spread, the fixed-layout renderer
+   * groups two-up spreads unless spread is 'none'. The page
+   * mutates spread to switch layout modes, then re-opens the
+   * renderer (its open() recomputes the spreads).
+   */
+  rendition?: { layout?: string; spread?: string; viewport?: string };
+  sections?: { id: number }[];
 }
 
 /**
@@ -71,6 +80,10 @@ interface FoliateRenderer extends HTMLElement {
   setStyles?(css: string): void;
   /** The currently rendered section documents. */
   getContents?(): { doc: Document }[];
+  /** Recomputes the spreads/sections from the book. */
+  open(book: FoliateBook): void;
+  /** Navigates to a target ({index} for the fixed-layout renderer). */
+  goTo(target: unknown): Promise<void>;
 }
 
 interface FoliateView extends HTMLElement {
