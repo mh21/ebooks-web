@@ -211,8 +211,8 @@ function cleanElement(element) {
                 cleanElement(child)
             } else {
                 // Everything else unwraps: benign wrappers (div, span,
-                // i, table parts) and form controls keep their text,
-                // void elements (img, input) simply vanish.
+                // i, table parts) and form keep their children, void
+                // elements (img, video) simply vanish.
                 cleanElement(child)
                 for (const grandchild of [...child.childNodes]) {
                     element.insertBefore(grandchild, child)
