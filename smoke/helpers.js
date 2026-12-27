@@ -253,6 +253,14 @@ export function booksByTitle(needle) {
 }
 
 /**
+ * A multi-author book — the author-separator fixture, db-derived
+ * (the example shelf's Diary of a Nobody carries the Grossmith
+ * brothers; the real library has its own).
+ */
+export const multiAuthorBook =
+  records.find((record) => record.authors.length >= 2) ?? null;
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

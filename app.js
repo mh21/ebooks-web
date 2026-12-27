@@ -381,12 +381,11 @@ class BookDrawer extends LitElement {
             <p class="meta">
               ${
                 record.series
-                  ? html`${this.#facetLink(
-                      "series",
-                      record.series,
-                      `${record.series} #${fmtSeriesIndex(record.series_index)}`,
-                    )}
-                    · `
+                  ? html`${this.#facetLink("series", record.series)}
+                      <span class="series-index">
+                        #${fmtSeriesIndex(record.series_index)}
+                      </span>
+                      · `
                   : nothing
               }
               ${record.rating ? html`★ ${fmtRating(record.rating)} · ` : nothing}
@@ -3327,17 +3326,17 @@ class CatalogApp extends LitElement {
             record.authors.length
               ? html`<div class="authors">
                   ${record.authors.map(
-                    (author) =>
-                      html`<a
-                        class="facet-link"
-                        href=${`?author=${encodeURIComponent(author)}`}
-                        @click=${(/** @type {Event} */ event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          this.#applyFacet("author", author);
-                        }}
-                        >${author}</a
-                      >`,
+                    (author, index) =>
+                      html`${index ? ", " : ""}<a
+                          class="facet-link"
+                          href=${`?author=${encodeURIComponent(author)}`}
+                          @click=${(/** @type {Event} */ event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            this.#applyFacet("author", author);
+                          }}
+                          >${author}</a
+                        >`,
                   )}
                 </div>`
               : nothing
@@ -3353,8 +3352,10 @@ class CatalogApp extends LitElement {
                       event.stopPropagation();
                       this.#applyFacet("series", record.series ?? "");
                     }}
-                    >${record.series} #${fmtSeriesIndex(record.series_index)}</a
-                  >
+                    >${record.series}</a
+                  ><span class="series-index">
+                    #${fmtSeriesIndex(record.series_index)}
+                  </span>
                 </div>`
               : nothing
           }

@@ -359,3 +359,62 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
     await expect(page.locator("select.sort")).toHaveValue("series");
   }
 });
+
+test("series links carry the bare name; the index renders beside them", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  await page.goto("/");
+  await gridReady(page);
+  const seriesName = multiSeries[0];
+  const seriesBook = multiSeries[1][0];
+
+  // Tile: the series chip's link text is the bare series name,
+  // the index sits in a separate muted span beside it.
+  await page.fill("input.search", seriesBook.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  const tileLink = page.locator(".card .series a");
+  await expect(tileLink).toHaveText(seriesName);
+  await expect(page.locator(".card .series .series-index")).toHaveText(
+    `#${seriesBook.series_index}`,
+  );
+  expect(await page.locator(".card .series").innerText()).toContain(
+    `#${seriesBook.series_index}`,
+  );
+
+  // Drawer: same shape in the meta line.
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  const drawerLink = page.locator('.drawer .meta a[href*="series="]');
+  await expect(drawerLink).toHaveText(seriesName);
+  await expect(page.locator(".drawer .meta .series-index")).toHaveText(
+    `#${seriesBook.series_index}`,
+  );
+
+  // ℹ sheet: the reader's sheet shares the drawer component, so
+  // assert it when the series book is itself openable.
+  test.skip(
+    !seriesBook.formats.some((entry) => entry.renderable),
+    "series book has no renderable format",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drawer")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.fill("input.search", seriesBook.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: "Read" })
+    .first()
+    .click();
+  await waitForReaderOpen(page);
+  await page.locator("reader-dialog .info-btn").click();
+  const sheetLink = page.locator(
+    'reader-dialog .drawer .meta a[href*="series="]',
+  );
+  await expect(sheetLink).toHaveText(seriesName);
+  await expect(
+    page.locator("reader-dialog .drawer .meta .series-index"),
+  ).toHaveText(`#${seriesBook.series_index}`);
+});
