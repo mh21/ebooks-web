@@ -7,7 +7,7 @@ setup:
 	cp "$(DB_SOURCE)" tests/metadata.db
 
 test:
-	node --test tests/
+	node --test
 
 smoke:
 	@echo "smoke: the Playwright suite arrives with the app wave" >&2; exit 1
