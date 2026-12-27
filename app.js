@@ -908,6 +908,22 @@ class PdfFallback extends LitElement {
 }
 
 /**
+ * Counter-invert book media under the dark theme: the theme filter
+ * on ::part(filter) inverts the whole rendered book (text, page
+ * backgrounds, artwork); applying the same filter again to media
+ * elements restores their authored colors while the page goes dark.
+ * picture wrappers are excluded on purpose — their img child would
+ * match both and double-invert back to inverted. Theoretical
+ * residual: an element with an inline background-image CONTAINING
+ * an img double-counters; books essentially never do that.
+ */
+const MEDIA_COUNTER_CSS = `
+  img, video, canvas, svg image, [style*="background-image"] {
+    filter: invert(1) hue-rotate(180deg);
+  }
+`;
+
+/**
  * The full-viewport reader dialog: the app-side book fetch with byte
  * progress and abort, the <foliate-view> embed, auto-hiding chrome,
  * tap zones, TOC and in-book search drawers, CFI-exact progress
@@ -1336,7 +1352,35 @@ class ReaderDialog extends LitElement {
 
   /** Font size through the paginator's setStyles; a no-op on fixed layout. */
   #applyStyles() {
-    this.#view?.renderer.setStyles?.(`html { font-size: ${this.fontSize}%; }`);
+    // Under the dark theme the media counter-filter rides along the
+    // same channel: setStyles restyles every section the paginator
+    // renders, current and future.
+    let css = `html { font-size: ${this.fontSize}%; }`;
+    if (this.dark) css += MEDIA_COUNTER_CSS;
+    this.#view?.renderer.setStyles?.(css);
+  }
+
+  /**
+   * Fixed-layout (PDF) pages get no setStyles channel — inject the
+   * media counter-filter as a style element into each loaded doc.
+   * @param {Document} doc
+   */
+  #applyMediaCounter(doc) {
+    doc.getElementById("ebooks-media-counter")?.remove();
+    if (!this.dark) return;
+    const style = doc.createElement("style");
+    style.id = "ebooks-media-counter";
+    style.textContent = MEDIA_COUNTER_CSS;
+    doc.documentElement.append(style);
+  }
+
+  /** Re-apply the media counter to the fixed-layout pages on view. */
+  #applyMediaCounterToContents() {
+    if (!this.fixed) return;
+    const contents = this.#view?.renderer?.getContents?.() ?? [];
+    for (const { doc } of contents) {
+      if (doc) this.#applyMediaCounter(doc);
+    }
   }
 
   #onRelocate = (/** @type {CustomEvent<FoliateLocation>} */ event) => {
@@ -1354,6 +1398,9 @@ class ReaderDialog extends LitElement {
     doc.addEventListener("mousemove", this.#wakeChrome);
     doc.addEventListener("keydown", this.#handleKey);
     doc.addEventListener("wheel", this.#onWheel, { passive: false });
+    // Fixed-layout pages have no setStyles channel; the dark-theme
+    // media counter rides in as a style element per loaded page.
+    if (this.fixed) this.#applyMediaCounter(doc);
   };
 
   /**
@@ -1451,7 +1498,14 @@ class ReaderDialog extends LitElement {
   }
 
   #syncTheme = () => {
+    const wasDark = this.dark;
     this.dark = resolvedTheme() === "dark";
+    if (wasDark !== this.dark) {
+      // Restyle the rendered book: setStyles covers reflowable
+      // sections; the fixed-layout pages carry a style element.
+      this.#applyStyles();
+      this.#applyMediaCounterToContents();
+    }
   };
 
   #onBreakpoint = () => {
@@ -2048,7 +2102,7 @@ class ReaderDialog extends LitElement {
       ${
         this.sheetOpen
           ? html`<div
-              class="sheet-scrim"
+              class="panel-scrim"
               @click=${() => (this.sheetOpen = false)}
               @mousemove=${this.#wakeChrome}
             ></div>`
@@ -2099,6 +2153,15 @@ class ReaderDialog extends LitElement {
             : nothing
         }
       </div>
+      ${
+        this.tocOpen
+          ? html`<div
+              class="panel-scrim"
+              @click=${() => (this.tocOpen = false)}
+              @mousemove=${this.#wakeChrome}
+            ></div>`
+          : nothing
+      }
       <nav
         class="toc ${this.tocOpen ? "open" : ""}"
         aria-label="Table of contents"
@@ -2110,6 +2173,15 @@ class ReaderDialog extends LitElement {
             : html`<p class="loading-detail">No table of contents.</p>`
         }
       </nav>
+      ${
+        this.searchOpen
+          ? html`<div
+              class="panel-scrim"
+              @click=${() => this.#closeSearch()}
+              @mousemove=${this.#wakeChrome}
+            ></div>`
+          : nothing
+      }
       <div
         class="search-panel ${this.searchOpen ? "open" : ""}"
         aria-hidden=${!this.searchOpen}
@@ -2432,7 +2504,7 @@ class ReaderDialog extends LitElement {
       border: 1px solid var(--border);
       cursor: pointer;
     }
-    .sheet-scrim {
+    .panel-scrim {
       position: absolute;
       inset: 0;
       z-index: 5;

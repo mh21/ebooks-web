@@ -7,6 +7,7 @@ import {
   epubHost,
   expect,
   gridReady,
+  openThroughUi,
   readerState,
   readerTextWidth,
   routeFixture,
@@ -201,6 +202,131 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     .toBe(true);
 });
 
+test("every reader panel closes on its scrim, chrome untouched", async ({
+  page,
+}) => {
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await page.fill("input.search", epubHost.record.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: "Read" })
+    .first()
+    .click();
+  await waitForReaderOpen(page);
+
+  const chromeUp = async () => {
+    await expect
+      .poll(async () => (await readerState(page))?.chromeVisible)
+      .toBe(true);
+    await expect
+      .poll(async () => (await readerState(page))?.state)
+      .toBe("open");
+  };
+
+  // TOC: opened via the sheet, dismissed by its scrim; the bar stays
+  // hittable throughout (a stepper tap lands while the TOC is open).
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "TOC" })
+    .click();
+  await expect(page.locator("reader-dialog .toc.open")).toBeVisible();
+  await page
+    .locator("reader-dialog .mobile-controls [aria-label='Decrease text size']")
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.fontSize)
+    .toBeLessThan(100);
+  await page.locator("reader-dialog .panel-scrim").tap({
+    position: { x: 320, y: 400 },
+  });
+  await expect(page.locator("reader-dialog .toc.open")).toHaveCount(0);
+  await chromeUp();
+
+  // Search panel: same pattern.
+  await page.locator("reader-dialog .more-toggle").click();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "Search" })
+    .click();
+  await expect(page.locator("reader-dialog .search-panel.open")).toBeVisible();
+  await page.locator("reader-dialog .panel-scrim").tap({
+    position: { x: 60, y: 400 },
+  });
+  await expect(page.locator("reader-dialog .search-panel.open")).toHaveCount(0);
+  await chromeUp();
+
+  // ℹ detail sheet: its drawer scrim closes it, the reader and the
+  // chrome untouched.
+  await page.locator("reader-dialog .info-btn").click();
+  await expect(page.locator("reader-dialog .drawer")).toBeVisible();
+  await page
+    .locator("reader-dialog .scrim")
+    .tap({ position: { x: 195, y: 120 } });
+  await expect(page.locator("reader-dialog .drawer")).toHaveCount(0);
+  await chromeUp();
+});
+
+test("dark theme counter-inverts book media; light theme leaves it untouched", async ({
+  page,
+}) => {
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await page.evaluate(() => {
+    localStorage.setItem("ebooks-web:theme", "dark");
+  });
+  await page.reload();
+  await gridReady(page);
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await expect.poll(async () => (await readerState(page))?.dark).toBe(true);
+
+  const frame = () => page.frames().find((f) => f.url().startsWith("blob:"));
+  await expect
+    .poll(async () =>
+      frame()
+        ? await frame().evaluate(
+            () => getComputedStyle(document.querySelector("img")).filter,
+          )
+        : null,
+    )
+    .toContain("invert");
+  const bgFilter = await frame().evaluate(
+    () =>
+      getComputedStyle(document.querySelector('[style*="background-image"]'))
+        .filter,
+  );
+  expect(bgFilter).toContain("invert");
+
+  // Light theme: no filters anywhere in the book content. The
+  // reload keeps the #read hash, so the reader reopens itself.
+  await page.evaluate(() => {
+    localStorage.setItem("ebooks-web:theme", "light");
+  });
+  await page.reload();
+  await waitForReaderOpen(page);
+  await expect.poll(async () => (await readerState(page))?.dark).toBe(false);
+  await expect
+    .poll(async () =>
+      frame()
+        ? await frame().evaluate(
+            () => getComputedStyle(document.querySelector("img")).filter,
+          )
+        : null,
+    )
+    .toBe("none");
+  const bgFilterLight = await frame().evaluate(
+    () =>
+      getComputedStyle(document.querySelector('[style*="background-image"]'))
+        .filter,
+  );
+  expect(bgFilterLight).toBe("none");
+});
+
 test("a versioned script stamps the ⋮ sheet with its version", async ({
   page,
 }) => {
@@ -336,7 +462,7 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
   await page.locator("reader-dialog .more-toggle").click();
   await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
   await page
-    .locator("reader-dialog .sheet-scrim")
+    .locator("reader-dialog .panel-scrim")
     .tap({ position: { x: 195, y: 400 } });
   await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
   await expect.poll(async () => (await readerState(page))?.state).toBe("open");

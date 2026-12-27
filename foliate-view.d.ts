@@ -69,6 +69,8 @@ interface FoliateBook {
 interface FoliateRenderer extends HTMLElement {
   /** Absent on the fixed-layout renderer — call as setStyles?.(css). */
   setStyles?(css: string): void;
+  /** The currently rendered section documents. */
+  getContents?(): { doc: Document }[];
 }
 
 interface FoliateView extends HTMLElement {

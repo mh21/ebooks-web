@@ -230,6 +230,7 @@ export function readerState(page) {
       state: dialog.state,
       fixed: dialog.fixed,
       fallback: dialog.fallback,
+      dark: dialog.dark,
       chromeVisible: dialog.chromeVisible,
       coarse: dialog.coarse,
       download: dialog.download,

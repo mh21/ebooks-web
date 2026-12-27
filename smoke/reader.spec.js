@@ -62,6 +62,15 @@ test("an EPUB opens with progress advancing", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.locator("reader-dialog .toc.open")).toHaveCount(0);
   await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+
+  // Desktop panels close on an outside click the same way: open the
+  // search drawer, click the stage, it dismisses without touching
+  // the reader.
+  await page.locator("reader-dialog .search-btn").click();
+  await expect(page.locator("reader-dialog .search-panel.open")).toBeVisible();
+  await page.mouse.click(400, 500);
+  await expect(page.locator("reader-dialog .search-panel.open")).toHaveCount(0);
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
   await expect
     .poll(async () => (await readerState(page))?.location?.fraction)
     .toBeGreaterThanOrEqual(0);

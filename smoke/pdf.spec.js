@@ -51,6 +51,29 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
   await expect(position).toHaveText(/Page 2 of \d+/);
 });
 
+test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    localStorage.setItem("ebooks-web:theme", "dark");
+  });
+  await page.reload();
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+  expect(frame).toBeTruthy();
+  await expect
+    .poll(async () =>
+      frame
+        ? await frame.evaluate(
+            () =>
+              document.querySelector("canvas") &&
+              getComputedStyle(document.querySelector("canvas")).filter,
+          )
+        : null,
+    )
+    .toContain("invert");
+});
+
 test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
   await page.goto("/");
   await gridReady(page);
