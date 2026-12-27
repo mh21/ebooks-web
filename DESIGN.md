@@ -1,0 +1,211 @@
+# Design decisions
+
+The record of why ebooks-web is shaped the way it is. Each section
+gives the context, the decision, and the alternatives that lost;
+the README covers the mechanics — versions, URLs, commands — and is
+referenced rather than repeated.
+
+## The reader engine is foliate-js, pinned to a commit
+
+**Context.** The catalog renders books in the browser, so the
+reader must handle the formats a real Calibre library holds — EPUB,
+MOBI, KF8/AZW3, AZW, FB2, and PDF — with reading positions, search,
+and a table of contents. Anything server-side is off the table: the
+deploy is a file copy into the library directory.
+
+**Decision.** Embed [foliate-js](https://github.com/johnfactotum/foliate-js)
+as a custom element. It is the only candidate that reads this
+format set natively (AZW/AZW3 verified as BOOKMOBI containers at
+the pin), ships in-book search and CFI positions, and is pure ES
+modules with no build step. The upstream API is unstable, so the
+dependency points at one exact commit; upgrades are deliberate,
+accompanied by a review of the declared surface (see the ambient
+`.d.ts` in the repo).
+
+**Rejected.** epub.js — EPUB-only, no built-in search, essentially
+dormant. Readium Web TS toolkit — a heavyweight pre-1.0 TypeScript
+stack that would force a build pipeline. calibre's own content
+server — needs a server process, breaking the static-hosting model.
+
+## No build step: three deployed files, exact CDN pins
+
+**Context.** The deployed artifact is copied into a synced library
+directory and served by plain Apache. The page's CSP forbids inline
+script, so everything the app needs must load as external modules.
+
+**Decision.** Three files deploy — `index.html`, `app.js`,
+`query.js` — and every runtime dependency loads from jsDelivr at an
+exact version. A single CDN host keeps the CSP's host list in
+lockstep with the imports (see the README's pin inventory and its
+verified import closure). Exact pins because jsDelivr's `+esm`
+bundles resolve transitives per package and float on ranges: the
+verified graph carries two coexisting lit-html versions, which is
+fine pinned and hazardous drifting.
+
+**Rejected.** Vendoring everything locally — build-free Lit
+vendoring is awkward; the CDN pin is revisited if offline use
+matters. A bundler — would move the repo to a compile-then-deploy
+shape for no functional gain at this size.
+
+## The meta CSP is the script jail
+
+**Context.** EPUB content is semi-untrusted: foliate-js renders
+book sections as same-origin blob: iframes. Without a policy, a
+book's inline scripts run with the page's origin.
+
+**Decision.** A `<meta>` CSP inside `index.html`, first element of
+`<head>` — it travels with the file-copy deploy, needs no server
+configuration, and placement before any script or link closes the
+window where earlier loads run uncensored. The load-bearing
+directives: `'wasm-unsafe-eval'` for sql.js, `worker-src blob:` for
+pdf.js's CDN worker wrapper, `frame-src blob:` for the section
+iframes (they inherit this policy — it is the jail),
+`media-src 'self' blob:` for embedded audio/video, and
+`style-src 'unsafe-inline'` for Lit's injected styles (script-src
+stays without it). Blurbs are sanitized with a tag/attribute/scheme
+allowlist before rendering. Accepted residual, bounded by the
+own-library trust model: an EPUB that embeds a `<script src>` from
+the page's own origin or the CDN executes; a committed test book
+proves inline scripts and event handlers do not.
+
+**Rejected.** CSP in server config — couples the page to
+`AllowOverride` and risks a deploy taking the site down. Removing
+`'unsafe-inline'` from style-src — Lit's styling model needs it;
+script-src carries the actual security weight.
+
+## sql.js loads the whole database in the browser
+
+**Context.** The catalog must run real SQL against Calibre's actual
+schema so data changes ride along with the library's sync for free.
+
+**Decision.** Fetch `metadata.db` once per visit and open it with
+SQLite compiled to WebAssembly. At a few MB this beats any
+precompiled index — a sync-time build step would add machinery for
+no gain at ~1300 books, and server-side search needs a server. The
+fetch revalidates (`no-cache`), and validation tolerates transport
+encoding: transparent gzip shrinks or drops `Content-Length`, so a
+strict byte check would break on any compressed hop. The jsDelivr
+`+esm` bundle needs an explicit `locateFile` mapping to the pinned
+`dist/` wasm — the naive relative path 404s.
+
+**Rejected.** A precomputed JSON index — a build step plus staleness
+for zero user-visible gain. Server-side queries — not static.
+
+## Books open through an app-side fetch, not the view's URL path
+
+**Context.** Every open downloads the complete file — up to a few
+hundred MB. The reader's own URL-open path does a bare internal
+`fetch` with no progress callback, no abort signal, and no handle
+the page can reach.
+
+**Decision.** The app fetches each book itself (AbortController,
+streaming byte progress) and hands `view.open()` a File whose name
+comes from the URL — keeping foliate's name-based and magic-byte
+format detection intact. The loading state shows size, progress,
+and a cancel control; whole-file loads are the accepted cost, and
+range-streaming is a recorded follow-up if large books hurt in
+practice.
+
+**Rejected.** Streaming/range loads today — zip.js's range reader
+bypasses `view.open()` and its format detection for an optimization
+nobody has measured a need for yet.
+
+## Types live in JSDoc, checked by TypeScript, never compiled
+
+**Context.** The deployed files must stay plain ES modules. Untyped
+JavaScript loses the record-shape contract between the data layer
+and the UI.
+
+**Decision.** JSDoc annotations checked by
+`tsc --noEmit --checkJs` as a dev-only gate. Two small ambient
+declarations bridge the gaps: the CDN lit import maps to the
+matching npm package (a dev-only type source), and a hand-written
+`.d.ts` declares the `<foliate-view>` surface at the pinned commit.
+Full TypeScript source would need a compile step and a `dist/`
+deploy shape; plain untyped JS gives up catching drift between the
+layers.
+
+## A format policy, not format anarchy
+
+**Context.** Calibre libraries accumulate formats the browser cannot
+render, plus stale `ORIGINAL_*` rows whose files no longer exist.
+
+**Decision.** Renderable formats are ranked EPUB > AZW3 > AZW >
+MOBI > FB2 > PDF; the reader opens the highest-ranked one, and the
+drawer offers Read buttons for every renderable format plus
+Download links for the rest (TXT, RTF, CBR, and friends). PDFs ride
+the same flow through foliate's adapter over a vendored pdf.js,
+with a fallback pager on the same pdf.js if the adapter fails.
+Stale `ORIGINAL_*` rows are hidden entirely.
+
+## Reading progress lives in localStorage only
+
+**Context.** The library directory is synced read-write by other
+machines; the page must never write into it.
+
+**Decision.** Positions persist per-browser as
+`ebooks-web:progress:<uuid>` records of `{cfi, fraction, updatedAt}`.
+Reopening resumes the stored CFI exactly; a CFI that no longer
+resolves (the book changed) resets the entry to unread. Entries
+prune past a cap by recency. Cross-device sync stays a follow-up —
+it would need a write-back channel the trust model does not have.
+
+## Navigation state lives in the URL
+
+**Context.** A catalog that loses its filters on reload and cannot
+link to a book fails the most basic web expectations.
+
+**Decision.** The query string carries the catalog state (search,
+facets, sort); the hash addresses a selection — `#book/<uuid>`
+opens the detail drawer, `#read/<uuid>` opens the reader at its
+stored position. Filtering and sorting use `replaceState` (no
+history spam); opening a panel pushes an entry, so the browser back
+button closes it. Page load and `popstate` parse the URL into the
+view; the apply path never writes the URL back, so history cannot
+loop.
+
+## Facet dropdowns are conjunctive
+
+**Context.** Independent dropdowns listing every value make empty
+combinations easy to reach: pick an author, then a series they
+never wrote, and the grid goes blank with no way forward except
+starting over.
+
+**Decision.** Each dropdown lists the values (with counts) over the
+books matching all _other_ active facets — never its own — so an
+empty combination is unreachable by construction. The search box
+can still conflict with a facet; that case renders an explicit
+empty state with a clear-filters action rather than a silent blank
+grid.
+
+## Date-added ordering, with a continue-reading strip
+
+**Context.** Sorting by title is stable but says nothing; sorting
+by "recently read" is unstable — it reshuffles as positions update,
+and finished books fall off the view.
+
+**Decision.** The default sort is date added, newest first, with a
+deterministic tiebreak (author, then title sort key) — a library's
+newest additions are the most likely intent on a bare load.
+Resuming gets its own home: a horizontally scrolling strip above
+the grid lists books with unfinished positions (newest activity
+first, capped), shown only on the unfiltered view, each click
+opening the reader at the stored position.
+
+## Testing follows a tier ladder, and every human find becomes an assertion
+
+**Context.** Five gates run on every change: deterministic node
+tests, a type check, lint, formatting, and a browser suite. The
+last tier is a human reading on real devices.
+
+**Decision.** Node tests assert against SQL-derived expectations
+(computed from the same database the page loads) and a DOM-allowlist
+sanitizer run under linkedom. The Playwright suite serves the real
+library read-only — the actual db and book files are the fixture —
+with the working tree's app files routed in at the library origin,
+so every run tests exactly the checked-out code. The suite's
+assertion style comes from a principle: any issue found by human
+testing gets a machine check so it cannot regress — shadow-piercing
+hit tests for stacking, measured width bands for layout, sub-pixel
+centering tolerances for alignment. See the README's smoke
+checklist for the current coverage.
