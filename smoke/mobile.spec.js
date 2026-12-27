@@ -434,7 +434,7 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
     .poll(async () => (await readerState(page))?.fontSize)
     .toBeGreaterThan(100);
   const themeButton = page.locator(
-    "reader-dialog .mobile-controls [aria-label='Toggle theme']",
+    "reader-dialog .mobile-controls button[data-state]",
   );
   await themeButton.click();
   await themeButton.click();

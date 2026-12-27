@@ -85,6 +85,17 @@ function resolvedTheme() {
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+/**
+ * The three theme states with their distinct icons and labels —
+ * auto resolves to the system scheme, the others override it.
+ * @type {Record<"auto" | "light" | "dark", {icon: string, label: string}>}
+ */
+const THEME_META = {
+  auto: { icon: "◐", label: "Theme: follow system" },
+  light: { icon: "☀", label: "Theme: light" },
+  dark: { icon: "☾", label: "Theme: dark" },
+};
+
 /** Apply the resolved theme to the document root. @returns {void} */
 function applyTheme() {
   document.documentElement.dataset.theme = resolvedTheme();
@@ -267,7 +278,10 @@ globalSheet.replaceSync(`
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, globalSheet];
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  if (storedTheme() === "auto") applyTheme();
+  if (storedTheme() === "auto") {
+    applyTheme();
+    document.dispatchEvent(new CustomEvent("ebooks-theme"));
+  }
 });
 
 /**
@@ -950,6 +964,7 @@ class ReaderDialog extends LitElement {
     narrow: { state: true },
     coarse: { state: true },
     dark: { state: true },
+    themeState: { state: true },
     fallback: { state: true },
     zoomMode: { state: true },
     sheetOpen: { state: true },
@@ -983,6 +998,7 @@ class ReaderDialog extends LitElement {
     this.narrow = false;
     this.coarse = false;
     this.dark = resolvedTheme() === "dark";
+    this.themeState = storedTheme();
     this.fallback = false;
     this.zoomMode = /** @type {ZoomMode} */ ("fit-width");
     this.sheetOpen = false;
@@ -1499,6 +1515,7 @@ class ReaderDialog extends LitElement {
 
   #syncTheme = () => {
     const wasDark = this.dark;
+    this.themeState = storedTheme();
     this.dark = resolvedTheme() === "dark";
     if (wasDark !== this.dark) {
       // Restyle the rendered book: setStyles covers reflowable
@@ -1989,11 +2006,12 @@ class ReaderDialog extends LitElement {
           }
           <button
             class="control"
-            aria-label="Toggle theme"
-            title="Toggle theme (t)"
+            data-state=${this.themeState}
+            aria-label=${THEME_META[this.themeState].label}
+            title="${THEME_META[this.themeState].label} (t)"
             @click=${() => cycleTheme()}
           >
-            ◐
+            ${THEME_META[this.themeState].icon}
           </button>
           ${
             this.#fullscreenSupported
@@ -2071,11 +2089,12 @@ class ReaderDialog extends LitElement {
           }
           <button
             class="control"
-            title="Toggle theme (t)"
-            aria-label="Toggle theme"
+            data-state=${this.themeState}
+            title="${THEME_META[this.themeState].label} (t)"
+            aria-label=${THEME_META[this.themeState].label}
             @click=${() => cycleTheme()}
           >
-            ◐
+            ${THEME_META[this.themeState].icon}
           </button>
           ${
             this.#fullscreenSupported
@@ -3260,7 +3279,7 @@ class CatalogApp extends LitElement {
   render() {
     const list = this.#visible();
     const activeFilters = Object.values(this.filters).filter(Boolean).length;
-    const themeIcon = { auto: "◐", light: "☀", dark: "☾" }[this.theme];
+    const themeMeta = THEME_META[this.theme];
     return html`
       <header class="header">
         <h1>Ebooks</h1>
@@ -3288,11 +3307,12 @@ class CatalogApp extends LitElement {
         </select>
         <button
           class="theme"
+          data-state=${this.theme}
           @click=${this.#cycleTheme}
-          aria-label="Theme: ${this.theme}"
-          title="Theme: ${this.theme}"
+          aria-label=${themeMeta.label}
+          title=${themeMeta.label}
         >
-          ${themeIcon}
+          ${themeMeta.icon}
         </button>
       </header>
       <div class="facets">
