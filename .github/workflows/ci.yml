@@ -39,3 +39,7 @@ jobs:
           make lint
           make fmt-check
           make smoke
+      - name: Audit every example-library book file
+        env:
+          EBOOKS_LIBRARY: ${{ github.workspace }}/example
+        run: npx playwright test example-audit

@@ -60,7 +60,10 @@ window where earlier loads run uncensored. The load-bearing
 directives: `'wasm-unsafe-eval'` for sql.js, `worker-src blob:` for
 pdf.js's CDN worker wrapper, `frame-src blob:` for the section
 iframes (they inherit this policy — it is the jail),
-`media-src 'self' blob:` for embedded audio/video, and
+`media-src 'self' blob:` for embedded audio/video,
+`font-src https://cdn.jsdelivr.net` for pdf.js's standard fonts
+(blocked, the base-14 fallback differs per browser — pages render
+blank outside headless Chromium), and
 `style-src 'unsafe-inline'` for Lit's injected styles (script-src
 stays without it). Blurbs are sanitized with a tag/attribute/scheme
 allowlist before rendering. Accepted residual, bounded by the

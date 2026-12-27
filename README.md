@@ -225,7 +225,7 @@ book content:
 default-src 'self'; script-src 'self' https://cdn.jsdelivr.net
 'wasm-unsafe-eval'; worker-src blob: https://cdn.jsdelivr.net;
 img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:;
-font-src 'self' blob: data:; media-src 'self' blob:;
+font-src 'self' blob: data: https://cdn.jsdelivr.net; media-src 'self' blob:;
 connect-src 'self' blob: data: https://cdn.jsdelivr.net;
 frame-src blob:; object-src 'none'; form-action 'none'; base-uri 'self'
 ```
@@ -241,6 +241,12 @@ Load-bearing details:
 - `style-src 'unsafe-inline'` — Lit-injected styles. The app's own
   CSS lives in Lit static styles and a constructed global stylesheet;
   `script-src` stays without `'unsafe-inline'`.
+- `font-src … https://cdn.jsdelivr.net` — pdf.js loads its standard
+  fonts (the Liberation faces that stand in for the base-14 PDF
+  fonts) from the vendored copy on the CDN. With the host blocked,
+  headless Chromium silently falls back to a local font while real
+  browsers render blank PDF pages — the example-library audit
+  catches this class by asserting painted ink and the text layer.
 - `media-src 'self' blob:` — EPUB-embedded audio/video.
 - The CSP ships as a `<meta>` (not in `.htaccess`) so it travels with
   the file-copy deploy and cannot take the site down; editing the

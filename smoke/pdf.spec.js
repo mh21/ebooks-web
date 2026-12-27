@@ -28,6 +28,27 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
   const position = page.locator("reader-dialog .position");
   await expect(position).toHaveText(/Page 1 of \d+/);
 
+  // The page actually paints: canvas ink and a non-empty text layer
+  // (a blank render must fail even when the structure looks right).
+  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+  expect(frame).toBeTruthy();
+  const painted = await frame.evaluate(() => {
+    const canvas = document.querySelector("canvas");
+    if (!canvas) return { inked: -1, text: "" };
+    const ctx = canvas.getContext("2d");
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let inked = 0;
+    for (let p = 0; p < data.length; p += 40) {
+      if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
+    }
+    return {
+      inked,
+      text: document.querySelector(".textLayer")?.textContent ?? "",
+    };
+  });
+  expect(painted.inked).toBeGreaterThan(0);
+  expect(painted.text.length).toBeGreaterThan(0);
+
   // Typography controls are hidden for fixed layout; zoom controls
   // are wired through the fixed-layout renderer's zoom attribute.
   await expect(
@@ -108,12 +129,22 @@ test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const canvas = el.shadowRoot?.querySelector("canvas");
     const painted = !!canvas && canvas.width > 0 && canvas.height > 0;
+    let inked = -1;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      inked = 0;
+      for (let p = 0; p < data.length; p += 40) {
+        if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
+      }
+    }
     el.remove();
-    return { loaded, first, second, painted, error: el.error };
+    return { loaded, first, second, painted, inked, error: el.error };
   }, bookHref(smallestPdf));
   expect(result.error).toBeNull();
   expect(result.loaded).toBe(true);
   expect(result.painted).toBe(true);
+  expect(result.inked).toBeGreaterThan(0);
   expect(result.first).toMatch(/Page 1 of \d+/);
   expect(result.second).toMatch(/Page 2 of \d+/);
 });
