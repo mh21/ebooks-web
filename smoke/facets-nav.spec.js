@@ -1,0 +1,361 @@
+// Facet navigation and the contextual arrival sorts (U18–U21):
+// linkable metadata on tiles, drawer, and the reader's ℹ sheet;
+// the language facet; the home wordmark; and the sort precedence
+// over the active facet set.
+
+import {
+  epubHost,
+  expect,
+  gridReady,
+  multiSeries,
+  openThroughUi,
+  records,
+  routeFixture,
+  seriesOrder,
+  test,
+  waitForReaderOpen,
+} from "./helpers.js";
+
+// textContent, not innerText: content-visibility skips rendering
+// offscreen cards, which blanks their innerText.
+const cardTitles = (page) => page.locator(".card .title").allTextContents();
+const url = (page) => new URL(page.url());
+
+/**
+ * The expected order, computed with the page's own collator — node
+ * and Chromium ship different ICU data, so string comparison must
+ * happen in the browser. "title" sorts by the calibre sort key
+ * (the app's byTitle); "series" sorts by index, then author_sort,
+ * then the title sort key (the reading-order comparator).
+ * @param {import("@playwright/test").Page} page
+ * @param {import("../query.js").BookRecord[]} books
+ * @param {"title" | "series"} key
+ */
+const expectedOrder = (page, books, key) =>
+  page.evaluate(
+    ({ list, key }) => {
+      const collator = new Intl.Collator(undefined, {
+        sensitivity: "base",
+      });
+      const byTitle = (a, b) => collator.compare(a.sort, b.sort);
+      const byAuthor = (a, b) =>
+        collator.compare(a.author_sort, b.author_sort) || byTitle(a, b);
+      const comparator =
+        key === "series"
+          ? (a, b) => a.series_index - b.series_index || byAuthor(a, b)
+          : byTitle;
+      return [...list].sort(comparator).map((book) => book.title);
+    },
+    // Only the fields the comparators touch cross the boundary.
+    {
+      list: books.map((r) => ({
+        series_index: r.series_index,
+        author_sort: r.author_sort,
+        sort: r.sort,
+        title: r.title,
+      })),
+      key,
+    },
+  );
+
+test("tile facet links filter the grid; back restores the prior state", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const author = records[0].authors[0];
+  const expected = records.filter((r) => r.authors.includes(author));
+
+  const link = page
+    .locator(".card .authors a")
+    .filter({ hasText: author })
+    .first();
+  await expect(link).toHaveAttribute(
+    "href",
+    `?author=${encodeURIComponent(author)}`,
+  );
+  await link.click();
+  await expect(page.locator(".card")).toHaveCount(expected.length);
+  const params = url(page).searchParams;
+  expect(params.get("author")).toBe(author);
+  expect(params.get("sort")).toBe("title");
+  await expect(page.locator("select.sort")).toHaveValue("title");
+
+  await page.goBack();
+  await gridReady(page);
+  expect(url(page).searchParams.get("author")).toBeNull();
+  await expect(page.locator(".card").first()).toBeVisible();
+});
+
+test("a series link arrives in reading order: index ascending", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  await page.goto("/");
+  await gridReady(page);
+  const seriesName = multiSeries[0];
+  const seriesBooks = records.filter((r) => r.series === seriesName);
+  const expected = seriesOrder(seriesBooks);
+
+  // From a tile: any card in that series carries the chip.
+  await page.fill("input.search", expected[0].title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card .series a").click();
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  await expect(page.locator(".card")).toHaveCount(seriesBooks.length);
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, seriesBooks, "series"),
+  );
+  expect(url(page).searchParams.get("series")).toBe(seriesName);
+  expect(url(page).searchParams.get("sort")).toBe("series");
+  await expect(page.locator("select.sort")).toHaveValue("series");
+});
+
+test("drawer facet links: series from the drawer, back returns to the book", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  await page.goto("/");
+  await gridReady(page);
+  const target =
+    records.find((r) => r.series === multiSeries[0] && r.publisher == null) ??
+    records.find((r) => r.series === multiSeries[0]);
+  await page.fill("input.search", target.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+
+  await page
+    .locator(".drawer .meta a")
+    .filter({ hasText: multiSeries[0] })
+    .click();
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  const drawerSeriesBooks = records.filter((r) => r.series === multiSeries[0]);
+  await expect(page.locator(".card")).toHaveCount(drawerSeriesBooks.length);
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, drawerSeriesBooks, "series"),
+  );
+  expect(url(page).searchParams.get("series")).toBe(multiSeries[0]);
+
+  // Back returns to the open book (the #book hash restores it).
+  await page.goBack();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await expect(page.locator(".drawer h2")).toHaveText(target.title);
+});
+
+test("the drawer's language link filters the catalog", async ({ page }) => {
+  const withLanguage = records.filter(
+    (r) => r.languages.length && r.languages[0] !== "eng",
+  );
+  test.skip(
+    withLanguage.length === 0,
+    "library has no non-English book for the language link",
+  );
+  await page.goto("/");
+  await gridReady(page);
+  const target = withLanguage[0];
+  const code = target.languages[0];
+  await page.fill("input.search", target.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page.locator(`.drawer .meta a[href*="lang=${code}"]`).click();
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  const expected = records.filter((r) => r.languages.includes(code));
+  await expect(page.locator(".card")).toHaveCount(expected.length);
+  expect(url(page).searchParams.get("lang")).toBe(code);
+  // Any other facet active → title A–Z arrival.
+  expect(url(page).searchParams.get("sort")).toBe("title");
+});
+
+test("the language dropdown lists display names and filters conjunctively", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const selects = page.locator("select.facet");
+  const languageSelect = selects.nth(4);
+  const options = await languageSelect.evaluate((el) =>
+    [...el.options].map((option) => ({
+      value: option.value,
+      text: option.textContent.trim(),
+    })),
+  );
+  const languageOptions = options.filter((option) => option.value !== "");
+  expect(languageOptions.length).toBeGreaterThan(0);
+  for (const option of languageOptions) {
+    expect(option.text).toContain(
+      `(${records.filter((r) => r.languages.includes(option.value)).length})`,
+    );
+  }
+  // A known ISO code carries a human name, not the raw code alone.
+  const first = languageOptions[0];
+  expect(first.text.length).toBeGreaterThan(String(first.value).length + 3);
+
+  // Conjunctive: pick an author first, then the language options
+  // narrow to that author's languages.
+  const author = records[0].authors[0];
+  await selects.nth(0).selectOption(author);
+  await page.waitForTimeout(300);
+  const narrowed = await languageSelect.evaluate((el) =>
+    [...el.options]
+      .filter((option) => option.value !== "")
+      .map((option) => option.value),
+  );
+  const authorLanguages = new Set(
+    records
+      .filter((r) => r.authors.includes(author))
+      .flatMap((r) => r.languages),
+  );
+  expect(narrowed.sort()).toEqual([...authorLanguages].sort());
+});
+
+test("the reader's ℹ-sheet author link closes the reader and filters", async ({
+  page,
+}) => {
+  // The ℹ button is the mobile top-bar control; desktop shows the
+  // title bar instead.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await page.locator("reader-dialog .info-btn").click();
+  await expect(page.locator("reader-dialog .drawer")).toBeVisible();
+
+  const author = epubHost.record.authors[0];
+  await page
+    .locator("reader-dialog .drawer .authors a")
+    .filter({ hasText: author })
+    .first()
+    .click();
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  const expected = records.filter((r) => r.authors.includes(author));
+  await expect(page.locator(".card")).toHaveCount(expected.length);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document
+            .querySelector("catalog-app")
+            ?.shadowRoot?.querySelector("reader-dialog")?.state ?? "closed",
+      ),
+    )
+    .toBe("closed");
+  expect(url(page).searchParams.get("author")).toBe(author);
+});
+
+test("home resets everything; back returns to the filtered view", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const author = records[0].authors[0];
+  await page.fill("input.search", author);
+  await page.waitForTimeout(400);
+  await page.locator("select.facet").nth(0).selectOption(author);
+  await page.waitForTimeout(300);
+  await expect(page.locator(".card").first()).toBeVisible();
+
+  await page.locator("catalog-app .header a.wordmark").click();
+  await gridReady(page);
+  await expect(page.locator(".card")).toHaveCount(records.length);
+  expect(url(page).search).toBe("");
+  expect(url(page).hash).toBe("");
+  await expect(page.locator("select.sort")).toHaveValue("date");
+  const firstAdded = records.reduce((a, b) =>
+    (b.timestamp ? Date.parse(b.timestamp) : 0) >
+    (a.timestamp ? Date.parse(a.timestamp) : 0)
+      ? b
+      : a,
+  );
+  await expect(page.locator(".card .title").first()).toHaveText(
+    firstAdded.title,
+  );
+
+  await page.goBack();
+  await gridReady(page);
+  expect(url(page).searchParams.get("author")).toBe(author);
+  expect(url(page).searchParams.get("q")).toBe(author);
+});
+
+test("home closes an open drawer and resets", async ({ page }) => {
+  await page.goto("/");
+  await gridReady(page);
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await page.locator("catalog-app .header a.wordmark").click();
+  await expect(page.locator(".drawer")).toHaveCount(0);
+  expect(url(page).search).toBe("");
+  await expect(page.locator(".card")).toHaveCount(records.length);
+});
+
+test("contextual sorts: series wins, other facets give title, none gives date", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  await page.goto("/");
+  await gridReady(page);
+  const seriesName = multiSeries[0];
+  const seriesAuthor = records.find((r) => r.series === seriesName).authors[0];
+  const authorBooks = records.filter((r) => r.authors.includes(seriesAuthor));
+
+  // Author facet → title A–Z.
+  await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("title");
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, authorBooks, "title"),
+  );
+
+  // Adding a series facet snaps to index order.
+  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("series");
+  const expectedSeries = records.filter(
+    (r) => r.series === seriesName && r.authors.includes(seriesAuthor),
+  );
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, expectedSeries, "series"),
+  );
+
+  // Removing the series (author kept) returns to title.
+  await page.locator("select.facet").nth(1).selectOption("");
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("title");
+
+  // Explicit sort survives facet changes.
+  await page.locator("select.sort").selectOption("rating");
+  await page.waitForTimeout(300);
+  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("rating");
+
+  // Home resets everything — including the explicit flag.
+  await page.locator("catalog-app .header a.wordmark").click();
+  await page.waitForTimeout(300);
+
+  // Stripping all facets reverts the contextual sort to date.
+  await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("title");
+  await page.locator("select.facet").nth(0).selectOption("");
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("date");
+  await expect(page.locator(".card")).toHaveCount(records.length);
+
+  // A tag-then-series combination (series not first) → index order.
+  const seriesTag = records.find((r) => r.series === seriesName).tags[0];
+  if (seriesTag) {
+    await page.locator("select.facet").nth(2).selectOption(seriesTag);
+    await page.waitForTimeout(300);
+    await expect(page.locator("select.sort")).toHaveValue("title");
+    await page.locator("select.facet").nth(1).selectOption(seriesName);
+    await page.waitForTimeout(300);
+    await expect(page.locator("select.sort")).toHaveValue("series");
+  }
+});

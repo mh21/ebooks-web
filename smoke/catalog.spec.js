@@ -61,23 +61,19 @@ test("db loads and the grid shows every book", async ({ page }) => {
   });
 });
 
-test("the detail drawer overlays the header, dimming everything behind it", async ({
+test("the detail drawer overlays the grid, dimming everything behind it", async ({
   page,
 }) => {
   await page.goto("/");
   await gridReady(page);
-  const box = await page.locator("input.search").boundingBox();
   await page.locator(".card").first().click();
   await expect(page.locator(".drawer")).toBeVisible();
-  // The sticky header must sit BELOW the overlay: the shadow-pierced
-  // hit at the search input's center is the scrim, not the header.
-  const hit = await deepHit(
-    page,
-    box.x + box.width / 2,
-    box.y + box.height / 2,
-  );
+  // The grid behind the drawer dims: the shadow-pierced hit at the
+  // viewport center is the scrim, not a card. The header row stays
+  // above the scrim (home stays reachable while the drawer is open).
+  const hit = await deepHit(page, 640, 400);
   expect(hit.cls).toContain("scrim");
-  expect(hit.inHeader).toBe(false);
+  expect(hit.tag).not.toBe("input");
 });
 
 test("search filters the grid", async ({ page }) => {

@@ -209,6 +209,19 @@
       "pub_year": 1759
     },
     {
+      "title": "Candide, ou l'optimisme",
+      "pg_id": 4650,
+      "authors": ["Voltaire"],
+      "author_sort": "Voltaire",
+      "tags": ["satire"],
+      "rating": 4,
+      "blurb": "The best of all possible worlds, audité — in the original French.",
+      "languages": ["fra"],
+      "formats": ["epub"],
+      "days_ago": 65,
+      "pub_year": 1759
+    },
+    {
       "title": "The Gentle Art of Making Enemies",
       "pg_id": 24650,
       "authors": ["James McNeill Whistler"],

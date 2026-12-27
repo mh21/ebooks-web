@@ -37,22 +37,15 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   expect(viewportMeta).toContain("viewport-fit=cover");
 
   // The detail drawer is a full-width bottom sheet on this viewport,
-  // and it overlays the header — the shadow-pierced hit at the
-  // search input's center is the scrim, not the header.
-  const inputBox = await page.locator("input.search").boundingBox();
+  // overlaying the content below the header.
   await page.fill("input.search", epubHost.record.title);
   await expect(page.locator(".card")).toHaveCount(1);
   await page.locator(".card").first().click();
   const drawer = page.locator(".drawer");
   await expect(drawer).toBeVisible();
   expect((await drawer.boundingBox())?.width).toBe(390);
-  const drawerHit = await deepHit(
-    page,
-    inputBox.x + inputBox.width / 2,
-    inputBox.y + inputBox.height / 2,
-  );
+  const drawerHit = await deepHit(page, 195, 300);
   expect(drawerHit.cls).toContain("scrim");
-  expect(drawerHit.inHeader).toBe(false);
 
   await page
     .locator(".drawer .formats button")

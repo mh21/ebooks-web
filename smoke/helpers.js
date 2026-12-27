@@ -203,6 +203,56 @@ export async function routeVersioned(page, version) {
 }
 
 /**
+ * A series with at least two indexed books — the reading-order
+ * fixture, db-derived so it works against any library.
+ */
+export const multiSeries = (() => {
+  /** @type {Map<string, import("../query.js").BookRecord[]>} */
+  const groups = new Map();
+  for (const record of records) {
+    if (record.series == null) continue;
+    const list = groups.get(record.series) ?? [];
+    list.push(record);
+    groups.set(record.series, list);
+  }
+  const entries = [...groups.entries()]
+    .filter(([, list]) => list.length >= 2)
+    .sort((a, b) => b[1].length - a[1].length);
+  return entries[0] ?? null;
+})();
+
+/**
+ * The expected in-series reading order: series_index ascending,
+ * tiebreak author_sort then the title sort key.
+ */
+export function seriesOrder(list) {
+  const compare = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+  return [...list].sort(
+    (a, b) =>
+      a.series_index - b.series_index ||
+      compare(a.author_sort, b.author_sort) ||
+      compare(a.sort, b.sort),
+  );
+}
+
+/**
+ * @param {import("../query.js").BookRecord[]} list
+ */
+export function titleOrder(list) {
+  const compare = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+  return [...list].sort((a, b) => compare(a.sort, b.sort));
+}
+
+/**
+ * @param {string} needle
+ */
+export function booksByTitle(needle) {
+  return records.filter((record) =>
+    record.title.toLowerCase().includes(needle.toLowerCase()),
+  );
+}
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

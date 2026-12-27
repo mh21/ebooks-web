@@ -251,6 +251,21 @@ const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 const countFormat = new Intl.NumberFormat();
 
 /**
+ * Human name for a calibre language code (2- or 3-letter ISO);
+ * anything Intl does not know falls back to the raw code.
+ * @param {string} code
+ * @returns {string}
+ */
+function langDisplayName(code) {
+  try {
+    const names = new Intl.DisplayNames(undefined, { type: "language" });
+    return names.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/**
  * @param {Record<string, number>} counts
  * @returns {[string, number][]}
  */
@@ -331,14 +346,7 @@ class BookDrawer extends LitElement {
     const record = this.record;
     if (!record) return nothing;
     const cover = coverUrl(record);
-    const meta = [];
-    if (record.series)
-      meta.push(`${record.series} #${fmtSeriesIndex(record.series_index)}`);
-    if (record.rating) meta.push(`★ ${fmtRating(record.rating)}`);
     const year = record.pubdate ? new Date(record.pubdate).getFullYear() : null;
-    if (year) meta.push(String(year));
-    if (record.publisher) meta.push(record.publisher);
-    if (record.languages.length) meta.push(record.languages.join(", "));
     return html`
       <div class="scrim" @click=${this.#close}></div>
       <aside
@@ -359,10 +367,48 @@ class BookDrawer extends LitElement {
             <h2>${record.title}</h2>
             ${
               record.authors.length
-                ? html`<p class="authors">${record.authors.join(", ")}</p>`
+                ? html`<p class="authors">
+                    ${record.authors.map(
+                      (author, index) =>
+                        html`${index ? ", " : ""}${this.#facetLink(
+                          "author",
+                          author,
+                        )}`,
+                    )}
+                  </p>`
                 : nothing
             }
-            ${meta.length ? html`<p class="meta">${meta.join(" · ")}</p>` : nothing}
+            <p class="meta">
+              ${
+                record.series
+                  ? html`${this.#facetLink(
+                      "series",
+                      record.series,
+                      `${record.series} #${fmtSeriesIndex(record.series_index)}`,
+                    )}
+                    · `
+                  : nothing
+              }
+              ${record.rating ? html`★ ${fmtRating(record.rating)} · ` : nothing}
+              ${year ? html`${year} · ` : nothing}
+              ${
+                record.publisher
+                  ? html`${this.#facetLink("publisher", record.publisher)} · `
+                  : nothing
+              }
+              ${
+                record.languages.length
+                  ? html`${record.languages.map(
+                      (code, index) =>
+                        html`${index ? ", " : ""}${this.#facetLink(
+                          "lang",
+                          code,
+                          langDisplayName(code),
+                        )}`,
+                    )}`
+                  : nothing
+              }
+            </p>
           </div>
         </header>
         ${
@@ -375,12 +421,9 @@ class BookDrawer extends LitElement {
             ? html`<div class="tags">
                 ${record.tags.map(
                   (tag) =>
-                    html`<button
-                      class="tag"
-                      @click=${() => this.#filterTag(tag)}
-                    >
-                      ${tag}
-                    </button>`,
+                    html`<span class="tag"
+                      >${this.#facetLink("tag", tag)}</span
+                    >`,
                 )}
               </div>`
             : nothing
@@ -439,12 +482,27 @@ class BookDrawer extends LitElement {
   }
 
   /**
-   * @param {string} tag
+   * A facet link: a real href (shareable, middle-clickable) whose
+   * activation is intercepted for SPA navigation by the app.
+   * @param {string} facet
+   * @param {string} value
+   * @param {string} [label]
    */
-  #filterTag(tag) {
-    this.dispatchEvent(
-      new CustomEvent("filter-tag", { detail: tag, bubbles: true }),
-    );
+  #facetLink(facet, value, label) {
+    return html`<a
+      class="facet-link"
+      href=${`?${facet}=${encodeURIComponent(value)}`}
+      @click=${(/** @type {Event} */ event) => {
+        event.preventDefault();
+        this.dispatchEvent(
+          new CustomEvent("facet-go", {
+            detail: { facet, value },
+            bubbles: true,
+          }),
+        );
+      }}
+      >${label ?? value}</a
+    >`;
   }
 
   /**
@@ -529,6 +587,9 @@ class BookDrawer extends LitElement {
       color: var(--muted);
       font-size: 0.9rem;
     }
+    .meta .facet-link {
+      color: var(--fg);
+    }
     .blurb {
       margin: 1rem 0;
       line-height: 1.5;
@@ -547,15 +608,29 @@ class BookDrawer extends LitElement {
       margin: 1rem 0;
     }
     .tag {
-      min-block-size: 44px;
-      padding: 0 0.7rem;
       border: 1px solid var(--border);
       border-radius: 999px;
       background: var(--bg);
-      color: var(--fg);
-      font: inherit;
       font-size: 0.85rem;
-      cursor: pointer;
+    }
+    .facet-link {
+      color: inherit;
+      text-decoration: none;
+      border-radius: 4px;
+      padding: 2px 1px;
+    }
+    .facet-link:hover,
+    .facet-link:focus-visible {
+      color: var(--accent);
+      text-decoration: underline;
+      outline-offset: 2px;
+    }
+    .tag .facet-link {
+      display: inline-block;
+      min-block-size: 44px;
+      line-height: 44px;
+      padding: 0 0.7rem;
+      color: var(--fg);
     }
     .identifiers {
       display: flex;
@@ -2312,6 +2387,20 @@ class ReaderDialog extends LitElement {
           ? html`<book-drawer
               .record=${record}
               @close=${() => (this.detailOpen = false)}
+              @facet-go=${(
+                /** @type {CustomEvent<{facet: string, value: string}>} */ event,
+              ) => {
+                // Re-dispatch on the dialog host: non-composed events
+                // stop at the shadow boundary, but the catalog listens
+                // on the reader-dialog element itself.
+                this.detailOpen = false;
+                this.dispatchEvent(
+                  new CustomEvent("facet-go", {
+                    detail: event.detail,
+                    bubbles: true,
+                  }),
+                );
+              }}
               @read=${(
                 /** @type {CustomEvent<{record: BookRecord, entry: FormatEntry}>} */ event,
               ) => {
@@ -2849,12 +2938,14 @@ class CatalogApp extends LitElement {
     this.search = "";
     this.sort = "date";
     this.filters =
-      /** @type {{author: string, series: string, tag: string, format: string}} */ ({
+      /** @type {{author: string, series: string, tag: string, format: string, lang: string}} */ ({
         author: "",
         series: "",
         tag: "",
         format: "",
+        lang: "",
       });
+    this.sortExplicit = false;
     this.selected = /** @type {BookRecord | null} */ (null);
     this.progressMap = /** @type {Map<string, ProgressEntry>} */ (new Map());
     this.theme = storedTheme();
@@ -2865,6 +2956,7 @@ class CatalogApp extends LitElement {
   #applyingUrl;
 
   #searchTimer = 0;
+  sortExplicit = false;
 
   async connectedCallback() {
     super.connectedCallback();
@@ -2925,8 +3017,11 @@ class CatalogApp extends LitElement {
    * @param {"author" | "series" | "tag" | "format"} facet
    * @returns {Record<string, number>}
    */
+  /**
+   * @param {"author" | "series" | "tag" | "format" | "lang"} facet
+   */
   #facetCounts(facet) {
-    const { author, series, tag, format } = this.filters;
+    const { author, series, tag, format, lang } = this.filters;
     let list = this.records;
     if (author && facet !== "author")
       list = list.filter((r) => r.authors.includes(author));
@@ -2935,12 +3030,15 @@ class CatalogApp extends LitElement {
     if (tag && facet !== "tag") list = list.filter((r) => r.tags.includes(tag));
     if (format && facet !== "format")
       list = list.filter((r) => r.formats.some((e) => e.format === format));
+    if (lang && facet !== "lang")
+      list = list.filter((r) => r.languages.includes(lang));
     const counts =
-      /** @type {Record<"author" | "series" | "tag" | "format", Record<string, number>>} */ ({
+      /** @type {Record<"author" | "series" | "tag" | "format" | "lang", Record<string, number>>} */ ({
         author: {},
         series: {},
         tag: {},
         format: {},
+        lang: {},
       });
     for (const record of list) {
       for (const name of record.authors)
@@ -2951,6 +3049,8 @@ class CatalogApp extends LitElement {
         counts.tag[name] = (counts.tag[name] ?? 0) + 1;
       for (const { format: name } of record.formats)
         counts.format[name] = (counts.format[name] ?? 0) + 1;
+      for (const name of record.languages)
+        counts.lang[name] = (counts.lang[name] ?? 0) + 1;
     }
     return counts[facet];
   }
@@ -2971,6 +3071,9 @@ class CatalogApp extends LitElement {
     for (const [key, value] of Object.entries(this.filters))
       if (value) params.set(key, value);
     if (this.sort !== "date") params.set("sort", this.sort);
+    // The derived sort serializes too, so arrival states share and
+    // back-restore; the URL sort is contextual unless it disagrees
+    // with the facet set (see #applyUrl).
     const query = params.toString();
     const target = `${location.pathname}${query ? `?${query}` : ""}${hash === undefined ? location.hash : hash}`;
     if (mode === "push") history.pushState(null, "", target);
@@ -3001,8 +3104,17 @@ class CatalogApp extends LitElement {
         series: params.get("series") ?? "",
         tag: params.get("tag") ?? "",
         format: params.get("format") ?? "",
+        lang: params.get("lang") ?? "",
       };
-      this.sort = params.get("sort") ?? "date";
+      // A URL sort that differs from what the facet set would derive
+      // is user-explicit; an absent or matching one re-derives.
+      this.sortExplicit = false;
+      this.sort = this.#contextualSort();
+      const urlSort = params.get("sort");
+      if (urlSort && urlSort !== this.sort) {
+        this.sort = urlSort;
+        this.sortExplicit = true;
+      }
 
       const dialog =
         this.renderRoot.querySelector("reader-dialog") instanceof ReaderDialog
@@ -3060,13 +3172,14 @@ class CatalogApp extends LitElement {
   /** @returns {BookRecord[]} */
   #visible() {
     const query = normalizeSearch(this.search.trim());
-    const { author, series, tag, format } = this.filters;
+    const { author, series, tag, format, lang } = this.filters;
     let list = this.records;
     if (author) list = list.filter((r) => r.authors.includes(author));
     if (series) list = list.filter((r) => r.series === series);
     if (tag) list = list.filter((r) => r.tags.includes(tag));
     if (format)
       list = list.filter((r) => r.formats.some((e) => e.format === format));
+    if (lang) list = list.filter((r) => r.languages.includes(lang));
     if (query) list = list.filter((r) => r.search_key.includes(query));
     return this.#sorted(list);
   }
@@ -3086,13 +3199,26 @@ class CatalogApp extends LitElement {
       title: byTitle,
       author: (a, b) =>
         collator.compare(a.author_sort, b.author_sort) || byTitle(a, b),
-      series: (a, b) =>
-        Number(b.series != null) - Number(a.series != null) ||
-        (a.series && b.series
-          ? collator.compare(a.series, b.series) ||
+      // In-series reading order: series books first (name, index,
+      // author, title); the rest after, by author then title.
+      series: (a, b) => {
+        /**
+         * @param {BookRecord} x
+         * @param {BookRecord} y
+         */
+        const byAuthor = (x, y) =>
+          collator.compare(x.author_sort, y.author_sort) || byTitle(x, y);
+        if (a.series != null && b.series != null) {
+          return (
+            collator.compare(a.series, b.series) ||
             a.series_index - b.series_index ||
-            byTitle(a, b)
-          : byTitle(a, b)),
+            byAuthor(a, b)
+          );
+        }
+        return (
+          Number(b.series != null) - Number(a.series != null) || byAuthor(a, b)
+        );
+      },
       // The default sort: date added, newest first, with a
       // deterministic tiebreak chain.
       date: (a, b) =>
@@ -3107,6 +3233,19 @@ class CatalogApp extends LitElement {
           (this.progressMap.get(a.uuid)?.updatedAt ?? 0) || byTitle(a, b),
     };
     return [...list].sort(comparators[this.sort] ?? byTitle);
+  }
+
+  /**
+   * The contextual sort: a precedence function over the active
+   * facet set, re-derived on every facet change while the sort is
+   * not user-explicit. Series anywhere in the set → reading order;
+   * any other facet → title; unfiltered → date added.
+   * @returns {"series" | "title" | "date"}
+   */
+  #contextualSort() {
+    if (this.filters.series) return "series";
+    if (Object.values(this.filters).some(Boolean)) return "title";
+    return "date";
   }
 
   /**
@@ -3186,13 +3325,36 @@ class CatalogApp extends LitElement {
           <div class="title">${record.title}</div>
           ${
             record.authors.length
-              ? html`<div class="authors">${record.authors.join(", ")}</div>`
+              ? html`<div class="authors">
+                  ${record.authors.map(
+                    (author) =>
+                      html`<a
+                        class="facet-link"
+                        href=${`?author=${encodeURIComponent(author)}`}
+                        @click=${(/** @type {Event} */ event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          this.#applyFacet("author", author);
+                        }}
+                        >${author}</a
+                      >`,
+                  )}
+                </div>`
               : nothing
           }
           ${
             record.series
               ? html`<div class="series">
-                  ${record.series} #${fmtSeriesIndex(record.series_index)}
+                  <a
+                    class="facet-link"
+                    href=${`?series=${encodeURIComponent(record.series)}`}
+                    @click=${(/** @type {Event} */ event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      this.#applyFacet("series", record.series ?? "");
+                    }}
+                    >${record.series} #${fmtSeriesIndex(record.series_index)}</a
+                  >
                 </div>`
               : nothing
           }
@@ -3214,6 +3376,7 @@ class CatalogApp extends LitElement {
 
   #cardKeydown = (/** @type {KeyboardEvent} */ event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target instanceof Element && event.target.closest("a")) return;
     const card = event.currentTarget;
     if (!(card instanceof Element)) return;
     event.preventDefault();
@@ -3257,13 +3420,73 @@ class CatalogApp extends LitElement {
   #setFilter(facet, event) {
     const value = /** @type {HTMLSelectElement} */ (event.target).value;
     this.filters = { ...this.filters, [facet]: value };
+    if (!this.sortExplicit) this.sort = this.#contextualSort();
     this.#writeUrl("replace");
+  }
+
+  /**
+   * A facet link (tile, drawer, reader ℹ sheet): apply the facet,
+   * re-derive the contextual sort, close whatever panel is open,
+   * and push so back returns to the view left behind.
+   * @param {string} facet
+   * @param {string} value
+   */
+  #applyFacet(facet, value) {
+    this.#applyingUrl = true;
+    try {
+      if (this.readerOpen) {
+        const dialog = this.renderRoot.querySelector("reader-dialog");
+        if (dialog instanceof ReaderDialog) dialog.close();
+      }
+      this.selected = null;
+      this.filters = { ...this.filters, [facet]: value };
+      if (!this.sortExplicit) this.sort = this.#contextualSort();
+    } finally {
+      this.#applyingUrl = false;
+    }
+    this.#writeUrl("push", "");
+  }
+
+  #onFacetGo = (
+    /** @type {CustomEvent<{facet: string, value: string}>} */ event,
+  ) => {
+    this.#applyFacet(event.detail.facet, event.detail.value);
+  };
+
+  /**
+   * Home: the wordmark. Resets search, facets, and sort to the
+   * defaults (a contextual reset — the explicit flag clears too),
+   * closes any open panel, and pushes so back returns.
+   * @param {Event} event
+   */
+  #goHome(event) {
+    event.preventDefault();
+    this.#applyingUrl = true;
+    try {
+      if (this.readerOpen) {
+        const dialog = this.renderRoot.querySelector("reader-dialog");
+        if (dialog instanceof ReaderDialog) dialog.close();
+      }
+      this.selected = null;
+      this.search = "";
+      const input = /** @type {HTMLInputElement | null} */ (
+        this.renderRoot.querySelector("input.search")
+      );
+      if (input) input.value = "";
+      this.filters = { author: "", series: "", tag: "", format: "", lang: "" };
+      this.sort = "date";
+      this.sortExplicit = false;
+    } finally {
+      this.#applyingUrl = false;
+    }
+    this.#writeUrl("push", "");
   }
 
   #clearFilters() {
     clearTimeout(this.#searchTimer);
-    this.filters = { author: "", series: "", tag: "", format: "" };
+    this.filters = { author: "", series: "", tag: "", format: "", lang: "" };
     this.search = "";
+    if (!this.sortExplicit) this.sort = this.#contextualSort();
     const input = /** @type {HTMLInputElement | null} */ (
       this.renderRoot.querySelector("input.search")
     );
@@ -3282,7 +3505,13 @@ class CatalogApp extends LitElement {
     const themeMeta = THEME_META[this.theme];
     return html`
       <header class="header">
-        <h1>Ebooks</h1>
+        <a
+          class="wordmark"
+          href="/"
+          @click=${this.#goHome}
+          aria-label="Ebooks home"
+          >Ebooks</a
+        >
         <input
           class="search"
           type="search"
@@ -3295,6 +3524,7 @@ class CatalogApp extends LitElement {
           aria-label="Sort books"
           @change=${(/** @type {Event} */ e) => {
             this.sort = /** @type {HTMLSelectElement} */ (e.target).value;
+            this.sortExplicit = true;
             this.#writeUrl("replace");
           }}
         >
@@ -3320,6 +3550,12 @@ class CatalogApp extends LitElement {
         ${this.#facetSelect("series", "Series", this.#facetCounts("series"))}
         ${this.#facetSelect("tag", "Tag", this.#facetCounts("tag"))}
         ${this.#facetSelect("format", "Format", this.#facetCounts("format"))}
+        ${this.#facetSelect(
+          "lang",
+          "Language",
+          this.#facetCounts("lang"),
+          langDisplayName,
+        )}
         <span class="count">
           ${countFormat.format(list.length)}
           ${list.length === 1 ? "book" : "books"}
@@ -3378,11 +3614,7 @@ class CatalogApp extends LitElement {
       <book-drawer
         .record=${this.selected}
         @close=${() => this.#closeDrawer()}
-        @filter-tag=${(/** @type {CustomEvent<string>} */ event) => {
-          this.filters = { ...this.filters, tag: event.detail };
-          this.selected = null;
-          this.#writeUrl("replace", "");
-        }}
+        @facet-go=${this.#onFacetGo}
         @read=${(
           /** @type {CustomEvent<{record: BookRecord, entry: FormatEntry}>} */ event,
         ) => {
@@ -3394,6 +3626,7 @@ class CatalogApp extends LitElement {
       ></book-drawer>
       <reader-dialog
         @opened=${() => (this.readerOpen = true)}
+        @facet-go=${this.#onFacetGo}
         @closed=${() => {
           this.readerOpen = false;
           this.#refreshProgress();
@@ -3457,8 +3690,9 @@ class CatalogApp extends LitElement {
    * @param {keyof CatalogApp["filters"]} facet
    * @param {string} label
    * @param {Record<string, number>} counts
+   * @param {(value: string) => string} [labelFn]
    */
-  #facetSelect(facet, label, counts) {
+  #facetSelect(facet, label, counts, labelFn) {
     const current = this.filters[facet];
     return html`
       <select
@@ -3470,7 +3704,7 @@ class CatalogApp extends LitElement {
         ${byCount(counts).map(
           ([name, count]) =>
             html`<option value=${name} ?selected=${current === name}>
-              ${name} (${count})
+              ${labelFn ? labelFn(name) : name} (${count})
             </option>`,
         )}
       </select>
@@ -3485,7 +3719,11 @@ class CatalogApp extends LitElement {
     .header {
       position: sticky;
       top: 0;
-      z-index: 10;
+      /* Above the detail drawer's scrim (z 20) so the wordmark —
+      and with it home — stays reachable while the drawer is open;
+      the drawer panel ties at 21 and wins on DOM order, so the
+      panel still covers the header where they overlap. */
+      z-index: 21;
       display: flex;
       gap: 0.6rem;
       align-items: center;
@@ -3494,10 +3732,22 @@ class CatalogApp extends LitElement {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
     }
-    h1 {
+    .wordmark {
       margin: 0;
       font-size: 1.15rem;
+      font-weight: 700;
       white-space: nowrap;
+      color: var(--fg);
+      text-decoration: none;
+      /* Home stays reachable above the detail drawer's scrim so
+      every state can navigate back. */
+      position: relative;
+      z-index: 30;
+    }
+    .wordmark:hover,
+    .wordmark:focus-visible {
+      color: var(--accent);
+      outline-offset: 2px;
     }
     .search {
       flex: 1;
@@ -3732,6 +3982,20 @@ class CatalogApp extends LitElement {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .authors .facet-link,
+    .series .facet-link {
+      color: inherit;
+      text-decoration: none;
+      padding-block: 3px;
+    }
+    .authors .facet-link:hover,
+    .authors .facet-link:focus-visible,
+    .series .facet-link:hover,
+    .series .facet-link:focus-visible {
+      color: var(--accent);
+      text-decoration: underline;
+      outline-offset: 1px;
     }
     .stars {
       color: #e2a03f;

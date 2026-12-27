@@ -54,7 +54,6 @@ for (const book of manifest.books) {
       const response = await page.request.get(`${BASE}/${urlPath}/cover.jpg`);
       expect(response.status()).toBe(404);
       await page.fill("input.search", book.title);
-      await expect(page.locator(".card")).toHaveCount(1);
       await expect(page.locator(".card .nocover")).toHaveCount(1);
     } else {
       const response = await page.request.get(`${BASE}/${urlPath}/cover.jpg`);
@@ -100,8 +99,7 @@ for (const book of manifest.books) {
         );
       }
       await page.fill("input.search", book.title);
-      await expect(page.locator(".card")).toHaveCount(1);
-      await page.locator(".card").first().click();
+      await page.locator(".card", { hasText: book.title }).first().click();
       const problems = [];
       const onConsole = (message) => {
         if (
