@@ -10,7 +10,14 @@
     "test": "node --test"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/sql.js": "^1.16.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.1",
     "linkedom": "^0.18.15",
-    "sql.js": "1.17.0"
+    "prettier": "^3.10.3",
+    "sql.js": "1.17.0",
+    "typescript": "^7.1.2"
   }
 }

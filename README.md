@@ -19,13 +19,24 @@ the catalog client-side, and renders books with foliate-js.
 ## Development
 
 ```sh
-make setup   # npm install + copy the live metadata.db into tests/ (gitignored)
-make test    # node --test tests/
-make smoke   # stub — the Playwright suite arrives with the app wave
-make deploy  # stub — gated behind the pre-deploy review panel
+make setup      # npm install + copy the live metadata.db into tests/ (gitignored)
+make test       # node --test, discovering tests/test-*.js
+make check      # tsc -p jsconfig.json --noEmit --checkJs over the deployed files
+make smoke      # stub — the Playwright suite arrives with the app wave
+make deploy     # stub — gated behind the pre-deploy review panel
 ```
 
 Node ≥ 20 is required for the dev tooling (`node --test`).
+
+### Type checking
+
+Types live in JSDoc and are checked by TypeScript without emitting
+anything — the deployed files stay plain ES modules. `make check`
+runs the compiler over `app.js` and `query.js` with `strict` and
+`checkJs`; `foliate-view.d.ts` is a minimal ambient declaration of
+the `<foliate-view>` surface at the pinned foliate-js commit (the
+upstream API is unstable, so the file changes with deliberate pin
+bumps).
 
 ## CDN pins (verified 2026-12-27)
 
