@@ -176,6 +176,33 @@ export function newestFirst(list = records) {
 }
 
 /**
+ * Serve the app as make deploy would: a versioned script tag and a
+ * matching app.js route, so the version stamp renders. The query.js
+ * import stays unversioned (the working tree's) — the auto-fixture
+ * route covers it.
+ * @param {import("@playwright/test").Page} page
+ * @param {string} version
+ */
+export async function routeVersioned(page, version) {
+  const read = (file) => readFileSync(join(root, file));
+  await page.route(
+    (u) => u.href === `${BASE}/`,
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: read("index.html")
+          .toString()
+          .replace('src="app.js"', `src="app.js?v=${version}"`),
+      }),
+  );
+  await page.route(
+    (u) => u.href === `${BASE}/app.js?v=${version}`,
+    (route) =>
+      route.fulfill({ contentType: "text/javascript", body: read("app.js") }),
+  );
+}
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

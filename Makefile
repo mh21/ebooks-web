@@ -37,8 +37,14 @@ smoke:
 
 deploy:
 	$(REQUIRE_LIBRARY)
-	cp index.html app.js query.js "$(LIBRARY)/"
-	@ls -l --time-style=long-iso "$(LIBRARY)/index.html" "$(LIBRARY)/app.js" "$(LIBRARY)/query.js"
+	@sha=$$(git rev-parse --short=8 HEAD); \
+	date=$$(date +%Y-%m-%d); \
+	cp index.html app.js query.js "$(LIBRARY)/"; \
+	sed -i 's|src="app.js"|src="app.js?v='"$$sha"'"|' "$(LIBRARY)/index.html"; \
+	sed -i 's|from "./query.js"|from "./query.js?v='"$$sha"'"|' "$(LIBRARY)/app.js"; \
+	sed -i 's|^const DEPLOY_DATE = null;|const DEPLOY_DATE = "'$$date'";|' "$(LIBRARY)/app.js"; \
+	echo "deployed v$$sha ($$date)"; \
+	ls -l --time-style=long-iso "$(LIBRARY)/index.html" "$(LIBRARY)/app.js" "$(LIBRARY)/query.js"
 
 check-library:
 	$(REQUIRE_LIBRARY)

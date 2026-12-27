@@ -10,6 +10,7 @@ import {
   readerState,
   readerTextWidth,
   routeFixture,
+  routeVersioned,
   test,
   waitForReaderOpen,
 } from "./helpers.js";
@@ -93,33 +94,49 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(true);
 
-  // The mobile top bar: ✕, ℹ, ⋮ share a vertical center (the title
-  // paints nothing on this viewport), and the desktop-only TOC and
-  // search buttons stay hidden — they live in the ⋮ sheet.
-  const centers = await page.evaluate(() => {
+  // The mobile top bar: ✕, ℹ, the promoted steppers, theme,
+  // fullscreen, and ⋮ all share a vertical center (the title paints
+  // nothing on this viewport), fit the narrowest viewport without
+  // wrapping or clipping, and the desktop-only TOC/search buttons
+  // stay hidden — they live in the ⋮ sheet.
+  const bar = await page.evaluate(() => {
     const dialog = document
       .querySelector("catalog-app")
       ?.shadowRoot?.querySelector("reader-dialog");
     const root = dialog.shadowRoot;
+    const toolbar = root.querySelector(".toolbar.top");
     const center = (el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
       const rect = range.getBoundingClientRect();
       return rect.top + rect.height / 2;
     };
+    const visible = [...toolbar.querySelectorAll("button")].filter(
+      (button) => button.getClientRects().length > 0,
+    );
     return {
-      close: center(root.querySelector('[aria-label="Close reader"]')),
-      info: center(root.querySelector(".info-btn")),
-      more: center(root.querySelector(".more-toggle")),
+      labels: visible.map((button) => button.textContent.trim()),
+      centers: visible.map(center),
+      fits: visible.every((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= window.innerWidth;
+      }),
+      noOverflow: toolbar.scrollWidth <= toolbar.clientWidth + 1,
       tocDisplay: getComputedStyle(root.querySelector(".toc-btn")).display,
       searchDisplay: getComputedStyle(root.querySelector(".search-btn"))
         .display,
     };
   });
-  expect(centers.tocDisplay).toBe("none");
-  expect(centers.searchDisplay).toBe("none");
-  expect(Math.abs(centers.close - centers.info)).toBeLessThanOrEqual(4);
-  expect(Math.abs(centers.close - centers.more)).toBeLessThanOrEqual(4);
+  expect(bar.tocDisplay).toBe("none");
+  expect(bar.searchDisplay).toBe("none");
+  expect(bar.labels).toEqual(["✕", "ℹ", "A−", "A+", "◐", "⛶", "⋮"]);
+  const [minCenter, maxCenter] = [
+    Math.min(...bar.centers),
+    Math.max(...bar.centers),
+  ];
+  expect(maxCenter - minCenter).toBeLessThanOrEqual(4);
+  expect(bar.fits).toBe(true);
+  expect(bar.noOverflow).toBe(true);
 
   // The bottom bar is the full-width scrub bar: ≥44 px target, no
   // page arrows, and both flows fill the narrow viewport (the
@@ -131,20 +148,27 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   const paginatedWidth = await readerTextWidth(page);
   expect(paginatedWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
 
-  // The ⋮ sheet carries TOC, search, typography, and theme.
+  // The ⋮ sheet carries TOC, search, flow, and columns — the
+  // steppers, theme, and fullscreen live in the bar now, and the
+  // version stamp stays hidden under unversioned serving.
   await page.locator("reader-dialog .more-toggle").click();
-  await expect(
-    page.locator("reader-dialog .sheet.open button", { hasText: "A+" }),
-  ).toBeVisible();
   await expect(
     page.locator("reader-dialog .sheet.open button", { hasText: "TOC" }),
   ).toBeVisible();
+  await expect(
+    page.locator("reader-dialog .sheet.open button", { hasText: "Cols" }),
+  ).toBeVisible();
+  await expect(
+    page.locator("reader-dialog .sheet.open button", { hasText: "A+" }),
+  ).toHaveCount(0);
+  await expect(page.locator("reader-dialog .sheet-version")).toHaveCount(0);
   const desktopControls = page.locator("reader-dialog .desktop-controls");
   expect(
     await desktopControls.evaluate((el) => getComputedStyle(el).display),
   ).toBe("none");
 
-  // Flow is a toggle: the sheet auto-closes after it.
+  // Every sheet item auto-closes; Flow toggles and the measure
+  // stays sane in both flows.
   await page
     .locator("reader-dialog .sheet.open .control")
     .filter({ hasText: "Flow" })
@@ -153,6 +177,28 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   const scrolledWidth = await readerTextWidth(page);
   expect(scrolledWidth ?? 0).toBeGreaterThanOrEqual(390 * 0.6);
   await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+});
+
+test("a versioned script stamps the ⋮ sheet with its version", async ({
+  page,
+}) => {
+  await routeVersioned(page, "deadbeef");
+  await routeFixture(page, epubHost);
+  await page.goto("/");
+  await gridReady(page);
+  await page.fill("input.search", epubHost.record.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: "Read" })
+    .first()
+    .click();
+  await waitForReaderOpen(page);
+  await page.locator("reader-dialog .more-toggle").click();
+  await expect(page.locator("reader-dialog .sheet-version")).toHaveText(
+    "vdeadbeef",
+  );
 });
 
 test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics", async ({
@@ -229,21 +275,50 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
     .poll(async () => (await readerState(page))?.location?.fraction ?? -1)
     .toBeGreaterThanOrEqual(0.4);
 
-  // ⋮ semantics: a toggle action (Theme) closes the sheet; a
-  // stepper (A+) keeps it open.
-  await page.locator("reader-dialog .more-toggle").click();
+  // The promoted bar controls are hittable without opening the
+  // sheet: the stepper adjusts the font size and two theme taps
+  // land on the dark theme (auto → light → dark from a fresh
+  // context).
   await page
-    .locator("reader-dialog .sheet.open .control")
-    .filter({ hasText: "Theme" })
+    .locator("reader-dialog .mobile-controls [aria-label='Increase text size']")
     .click();
-  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
-  await page.locator("reader-dialog .more-toggle").click();
-  await page
-    .locator("reader-dialog .sheet.open .control")
-    .filter({ hasText: "A+" })
-    .click();
-  await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
   await expect
     .poll(async () => (await readerState(page))?.fontSize)
     .toBeGreaterThan(100);
+  const themeButton = page.locator(
+    "reader-dialog .mobile-controls [aria-label='Toggle theme']",
+  );
+  await themeButton.click();
+  await themeButton.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.hasAttribute("data-dark"),
+      ),
+    )
+    .toBe(true);
+
+  // ⋮ semantics: every sheet item auto-closes (columns cycles and
+  // closes), and tapping outside the sheet dismisses it without
+  // touching the reader.
+  await page.locator("reader-dialog .more-toggle").click();
+  await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
+  await page
+    .locator("reader-dialog .sheet.open .control")
+    .filter({ hasText: "Cols" })
+    .click();
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+  await page.locator("reader-dialog .more-toggle").click();
+  await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
+  await page
+    .locator("reader-dialog .sheet-scrim")
+    .tap({ position: { x: 195, y: 400 } });
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(true);
 });

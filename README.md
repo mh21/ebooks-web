@@ -143,7 +143,16 @@ The deploy is a file copy of the three deployed files into the
 library root; syncthing propagates them to the webserver within
 ~10–15 s. `make deploy` copies `index.html`, `app.js`, `query.js`
 into `LIBRARY` (from `EBOOKS_LIBRARY`; a one-shot override works with
-`make deploy LIBRARY=…`) and lists the deployed files.
+`make deploy LIBRARY=…`) and lists the deployed files. In the
+**copies only** it also stamps the deploy: the script tag becomes
+`app.js?v=<sha8>` and the query.js import gains the same query, so
+every deploy busts the browser cache for both modules and an old
+cached pair keeps working as a consistent old version. The copied
+app.js also carries the deploy date, which the ⋮ sheet shows next
+to the version (hidden under unversioned serving, e.g. the dev
+preview and the smoke suite). The repo files stay unversioned;
+verify a deploy by comparing against the repo after normalizing
+the `?v=` query.
 
 Note: the deploy steps below reference live-library details (the
 synced `.htaccess`, specific root files) that belong to the original

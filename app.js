@@ -30,6 +30,17 @@ export const PDFJS_DIR = `${FOLIATE_BASE}vendor/pdfjs/`;
 export const PDFJS_URL = `${PDFJS_DIR}pdf.mjs`;
 export const PDFJS_WORKER_URL = `${PDFJS_DIR}pdf.worker.mjs`;
 
+/**
+ * The deployed version, parsed from this module's own URL: make
+ * deploy rewrites the script tag to app.js?v=<sha8> and the browser
+ * carries that query into import.meta.url. Unversioned serving (dev
+ * preview, smoke suite) leaves it null and the version stamp stays
+ * hidden.
+ */
+const VERSION = new URL(import.meta.url).searchParams.get("v");
+/** Set to the deploy date by make deploy in the copied file only. */
+const DEPLOY_DATE = null;
+
 const THEME_KEY = "ebooks-web:theme";
 const PROGRESS_PREFIX = "ebooks-web:progress:";
 const PROGRESS_MAX = 1000;
@@ -1882,6 +1893,59 @@ class ReaderDialog extends LitElement {
         >
           ℹ
         </button>
+        <span class="mobile-controls">
+          ${
+            this.fixed
+              ? html`<button
+                    class="control"
+                    aria-label="Zoom out"
+                    @click=${() => this.#bumpZoom(-1)}
+                  >
+                    −
+                  </button>
+                  <button
+                    class="control"
+                    aria-label="Zoom in"
+                    @click=${() => this.#bumpZoom(1)}
+                  >
+                    +
+                  </button>`
+              : html`<button
+                    class="control"
+                    aria-label="Decrease text size"
+                    @click=${() => this.#bumpFont(-10)}
+                  >
+                    A−
+                  </button>
+                  <button
+                    class="control"
+                    aria-label="Increase text size"
+                    @click=${() => this.#bumpFont(10)}
+                  >
+                    A+
+                  </button>`
+          }
+          <button
+            class="control"
+            aria-label="Toggle theme"
+            title="Toggle theme (t)"
+            @click=${() => cycleTheme()}
+          >
+            ◐
+          </button>
+          ${
+            this.#fullscreenSupported
+              ? html`<button
+                  class="control"
+                  aria-label="Toggle fullscreen"
+                  title="Fullscreen (f)"
+                  @click=${() => this.#toggleFullscreen()}
+                >
+                  ⛶
+                </button>`
+              : nothing
+          }
+        </span>
         <span class="desktop-controls">
           ${
             this.fixed
@@ -1973,6 +2037,15 @@ class ReaderDialog extends LitElement {
           ⋮
         </button>
       </header>
+      ${
+        this.sheetOpen
+          ? html`<div
+              class="sheet-scrim"
+              @click=${() => (this.sheetOpen = false)}
+              @mousemove=${this.#wakeChrome}
+            ></div>`
+          : nothing
+      }
       <div class="sheet ${this.sheetOpen ? "open" : ""}">
         ${
           this.fallback
@@ -1996,25 +2069,7 @@ class ReaderDialog extends LitElement {
         }
         ${
           this.fixed
-            ? html`<button
-                  class="control"
-                  @click=${() => this.#setZoom("fit-width")}
-                >
-                  Fit width
-                </button>
-                <button
-                  class="control"
-                  @click=${() => this.#setZoom("fit-page")}
-                >
-                  Fit page
-                </button>
-                <button class="control" @click=${() => this.#bumpZoom(-1)}>
-                  −
-                </button>
-                <span class="zoom-value">${this.#zoomLabel()}</span>
-                <button class="control" @click=${() => this.#bumpZoom(1)}>
-                  +
-                </button>`
+            ? nothing
             : html`<button
                   class="control"
                   @click=${() => this.#sheetAction(() => this.#cycleFlow())}
@@ -2026,28 +2081,13 @@ class ReaderDialog extends LitElement {
                   @click=${() => this.#sheetAction(() => this.#cycleColumns())}
                 >
                   Cols: ${this.columns}
-                </button>
-                <button class="control" @click=${() => this.#bumpFont(-10)}>
-                  A−
-                </button>
-                <button class="control" @click=${() => this.#bumpFont(10)}>
-                  A+
                 </button>`
         }
-        <button
-          class="control"
-          @click=${() => this.#sheetAction(() => cycleTheme())}
-        >
-          Theme
-        </button>
         ${
-          this.#fullscreenSupported
-            ? html`<button
-                class="control"
-                @click=${() => this.#sheetAction(() => this.#toggleFullscreen())}
-              >
-                Fullscreen
-              </button>`
+          VERSION || DEPLOY_DATE
+            ? html`<div class="sheet-version">
+                ${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}
+              </div>`
             : nothing
         }
       </div>
@@ -2384,10 +2424,16 @@ class ReaderDialog extends LitElement {
       border: 1px solid var(--border);
       cursor: pointer;
     }
+    .sheet-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      background: transparent;
+    }
     .sheet {
       position: absolute;
       inset-inline-end: 0.5rem;
-      top: calc(48px + 0.5rem);
+      top: calc(var(--reader-top-bar, 57px) + 0.5rem);
       z-index: 6;
       display: none;
       flex-direction: column;
@@ -2401,11 +2447,22 @@ class ReaderDialog extends LitElement {
     .sheet.open {
       display: flex;
     }
+    .sheet-version {
+      padding: 0.4rem 0.6rem 0.2rem;
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-align: end;
+      border-top: 1px solid var(--border);
+    }
     .sheet button,
     .desktop-controls {
       display: contents;
     }
+    .mobile-controls {
+      display: none;
+    }
     .desktop-controls .control,
+    .mobile-controls .control,
     .sheet .control {
       display: inline-flex;
       align-items: center;
@@ -2418,6 +2475,13 @@ class ReaderDialog extends LitElement {
       font: inherit;
       white-space: nowrap;
       cursor: pointer;
+    }
+    /* Compact 44 px icon squares keep seven bar targets inside the
+    narrowest viewport. */
+    .mobile-controls .control {
+      min-inline-size: 44px;
+      padding: 0;
+      justify-content: center;
     }
     .desktop-controls .control:hover,
     .sheet .control:hover {
@@ -2620,6 +2684,9 @@ class ReaderDialog extends LitElement {
       .desktop-controls {
         display: none;
       }
+      .mobile-controls {
+        display: contents;
+      }
       .toolbar button.more-toggle,
       .toolbar button.info-btn {
         display: inline-flex;
@@ -2628,8 +2695,8 @@ class ReaderDialog extends LitElement {
       .toolbar button.search-btn {
         display: none;
       }
-      /* The title keeps the flex spacing so ℹ/⋮ sit at the right
-      edge, but paints nothing. */
+      /* The title keeps the flex spacing so the promoted controls
+      sit at the right edge, but paints nothing. */
       .toolbar .title {
         visibility: hidden;
       }
