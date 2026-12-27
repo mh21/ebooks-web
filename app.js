@@ -1,1 +1,1 @@
-console.info('ebooks-web: app.js placeholder')
+console.info("ebooks-web: app.js placeholder");

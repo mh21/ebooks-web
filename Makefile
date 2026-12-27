@@ -1,6 +1,6 @@
 DB_SOURCE ?= /home/mh21/Documents/Ebooks/metadata.db
 
-.PHONY: setup test check smoke deploy
+.PHONY: setup test check lint fmt fmt-check smoke deploy
 
 setup:
 	npm install
@@ -11,6 +11,15 @@ test:
 
 check:
 	npx tsc -p jsconfig.json
+
+lint:
+	npx eslint .
+
+fmt:
+	npx prettier --write .
+
+fmt-check:
+	npx prettier --check .
 
 smoke:
 	@echo "smoke: the Playwright suite arrives with the app wave" >&2; exit 1

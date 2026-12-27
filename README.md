@@ -22,6 +22,9 @@ the catalog client-side, and renders books with foliate-js.
 make setup      # npm install + copy the live metadata.db into tests/ (gitignored)
 make test       # node --test, discovering tests/test-*.js
 make check      # tsc -p jsconfig.json --noEmit --checkJs over the deployed files
+make lint       # eslint . (flat config)
+make fmt        # prettier --write . (defaults)
+make fmt-check  # prettier --check . — clean when formatting is current
 make smoke      # stub — the Playwright suite arrives with the app wave
 make deploy     # stub — gated behind the pre-deploy review panel
 ```

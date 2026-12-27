@@ -16,18 +16,18 @@
 
 /** The relocate detail (and `view.lastLocation`) subset the page consumes. */
 interface FoliateLocation {
-    cfi: string;
-    fraction: number;
+  cfi: string;
+  fraction: number;
 }
 
 /** What view.search() yields: section hits, or book-search progress and results. */
 type FoliateSearchResult =
-    | { cfi: string; excerpt: string }
-    | { progress: number }
-    | { index: number; subitems: { cfi: string; excerpt: string }[] };
+  | { cfi: string; excerpt: string }
+  | { progress: number }
+  | { index: number; subitems: { cfi: string; excerpt: string }[] };
 
 interface FoliateViewEventMap {
-    relocate: CustomEvent<FoliateLocation>;
+  relocate: CustomEvent<FoliateLocation>;
 }
 
 /**
@@ -38,36 +38,42 @@ interface FoliateViewEventMap {
  * observes only zoom (fit-width | fit-page | number).
  */
 interface FoliateRenderer extends HTMLElement {
-    /** Absent on the fixed-layout renderer — call as setStyles?.(css). */
-    setStyles?(css: string): void;
+  /** Absent on the fixed-layout renderer — call as setStyles?.(css). */
+  setStyles?(css: string): void;
 }
 
 interface FoliateView extends HTMLElement {
-    /** The paginator or fixed-layout renderer. */
-    renderer: FoliateRenderer;
-    /** True after open() when the book is pre-paginated (PDF, fixed-layout EPUB). */
-    isFixedLayout: boolean;
-    /** The latest relocate payload. */
-    lastLocation: FoliateLocation | null;
-    /** Open a book; strings and Blobs go through foliate's format detection. */
-    open(book: File | Blob | string | object): Promise<void>;
-    /** Resolve a stored CFI exactly; starts at the beginning when absent. */
-    init(options?: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
-    /** Incremental search; `index` restricts it to one section. */
-    search(options: { query: string; index?: number }): AsyncGenerator<FoliateSearchResult>;
-    close(): void;
-    addEventListener<K extends keyof FoliateViewEventMap>(
-        type: K,
-        listener: (this: FoliateView, event: FoliateViewEventMap[K]) => void,
-        options?: boolean | AddEventListenerOptions,
-    ): void;
-    addEventListener(
-        type: string,
-        callback: EventListenerOrEventListenerObject,
-        options?: boolean | AddEventListenerOptions,
-    ): void;
+  /** The paginator or fixed-layout renderer. */
+  renderer: FoliateRenderer;
+  /** True after open() when the book is pre-paginated (PDF, fixed-layout EPUB). */
+  isFixedLayout: boolean;
+  /** The latest relocate payload. */
+  lastLocation: FoliateLocation | null;
+  /** Open a book; strings and Blobs go through foliate's format detection. */
+  open(book: File | Blob | string | object): Promise<void>;
+  /** Resolve a stored CFI exactly; starts at the beginning when absent. */
+  init(options?: {
+    lastLocation?: string;
+    showTextStart?: boolean;
+  }): Promise<void>;
+  /** Incremental search; `index` restricts it to one section. */
+  search(options: {
+    query: string;
+    index?: number;
+  }): AsyncGenerator<FoliateSearchResult>;
+  close(): void;
+  addEventListener<K extends keyof FoliateViewEventMap>(
+    type: K,
+    listener: (this: FoliateView, event: FoliateViewEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener(
+    type: string,
+    callback: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
 }
 
 interface HTMLElementTagNameMap {
-    "foliate-view": FoliateView;
+  "foliate-view": FoliateView;
 }

@@ -1,0 +1,19 @@
+import js from "@eslint/js";
+import globals from "globals";
+import prettier from "eslint-config-prettier";
+
+export default [
+  { ignores: ["node_modules/"] },
+  js.configs.recommended,
+  {
+    files: ["app.js", "query.js"],
+    languageOptions: { globals: globals.browser },
+  },
+  {
+    files: ["tests/**/*.js"],
+    languageOptions: { globals: globals.node },
+  },
+  // Prettier owns formatting; TypeScript (make check) owns types,
+  // so no eslint jsdoc plugin rules here.
+  prettier,
+];
