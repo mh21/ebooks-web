@@ -9,23 +9,27 @@ the catalog client-side, and renders books with foliate-js.
 
 ## Layout
 
-| Path         | Role                                                            | Deployed |
-| ------------ | --------------------------------------------------------------- | -------- |
-| `index.html` | Markup, CSP meta as first element of `<head>`, no inline script | yes      |
-| `app.js`     | Lit application                                                 | yes      |
-| `query.js`   | Pure db → records extraction + blurb sanitizer                  | yes      |
-| `tests/`     | Node test suite (linkedom and sql.js as dev tooling)            | no       |
+| Path                | Role                                                            | Deployed |
+| ------------------- | --------------------------------------------------------------- | -------- |
+| `index.html`        | Markup, CSP meta as first element of `<head>`, no inline script | yes      |
+| `app.js`            | Lit application: catalog, drawer, reader dialog                 | yes      |
+| `query.js`          | Pure db → records extraction + blurb sanitizer                  | yes      |
+| `foliate-view.d.ts` | Ambient typing of `<foliate-view>` at the pinned commit         | no       |
+| `cdn-modules.d.ts`  | Ambient typing of the CDN lit import                            | no       |
+| `tests/`            | Node test suite (linkedom and sql.js as dev tooling)            | no       |
+| `smoke/`            | Playwright suite + the committed epub-test fixture              | no       |
 
 ## Development
 
 ```sh
 make setup      # npm install + copy the live metadata.db into tests/ (gitignored)
+                #   + install the Playwright chromium build
 make test       # node --test, discovering tests/test-*.js
 make check      # tsc -p jsconfig.json --noEmit --checkJs over the deployed files
 make lint       # eslint . (flat config)
 make fmt        # prettier --write . (defaults)
 make fmt-check  # prettier --check . — clean when formatting is current
-make smoke      # stub — the Playwright suite arrives with the app wave
+make smoke      # playwright test — serves the library, see below
 make deploy     # stub — gated behind the pre-deploy review panel
 ```
 
@@ -36,10 +40,65 @@ Node ≥ 20 is required for the dev tooling (`node --test`).
 Types live in JSDoc and are checked by TypeScript without emitting
 anything — the deployed files stay plain ES modules. `make check`
 runs the compiler over `app.js` and `query.js` with `strict` and
-`checkJs`; `foliate-view.d.ts` is a minimal ambient declaration of
-the `<foliate-view>` surface at the pinned foliate-js commit (the
-upstream API is unstable, so the file changes with deliberate pin
-bumps).
+`checkJs`. Two ambient declarations bridge the CDN imports:
+
+- `cdn-modules.d.ts` maps the `lit@3.3.3/+esm` URL to the matching
+  npm package; `lit` is a dev-only type source, never deployed.
+- `foliate-view.d.ts` declares the `<foliate-view>` surface at the
+  pinned foliate-js commit (the upstream API is unstable, so the file
+  changes with deliberate pin bumps). At this pin `init(options)`
+  requires its options object — `init({})` starts a book fresh.
+
+One CDN-build caveat discovered in this codebase: the jsDelivr +esm
+bundle runs native class semantics, so a class field like
+`value = 0` on a reactive property shadows Lit's prototype accessor
+(fields initialize only after `super()` returns) and later writes
+stop scheduling updates. Reactive defaults therefore live in
+constructor bodies, not class fields.
+
+### The smoke suite
+
+`make smoke` runs the Playwright suite (`@playwright/test` is a
+dev-only dependency). The suite serves the library **read-only** with
+`python3 -m http.server` — nothing is ever written into the library,
+and the real `metadata.db` and book files are the fixture, never
+copied into the repo. The three app files are served from the working
+tree via route interception at the library origin, so every run tests
+exactly the checked-out code. The library path defaults to
+`/home/mh21/Documents/Ebooks`; override with `EBOOKS_LIBRARY`.
+
+Assertions, per the design board's testing tier 2:
+
+1. the page boots under the CSP with no violations;
+2. the db loads and the grid shows the exact db book count;
+3. search filters the grid to the db-derived count;
+4. an EPUB opens with progress advancing;
+5. aborting mid-download cancels the fetch cleanly (CDP-throttled
+   wire so the determinate byte phase is observable);
+6. progress persists across a page reload;
+7. reopening resumes the stored CFI exactly;
+8. a stale stored CFI resets the book to unread;
+9. a book that fails to open shows the error state with a per-format
+   Download fallback;
+10. the wake-lock denial path degrades silently;
+11. the fullscreen control is absent where the API is unsupported;
+12. one mobile-viewport pass: tap zones on the outer thirds,
+    center-tap chrome toggle, auto-hiding chrome, the ⋮ sheet, the
+    bottom-sheet drawer, and `viewport-fit=cover`;
+13. the foliate PDF path renders the smallest real PDF with
+    app-wired zoom, the app-rendered `Page N of M` footer, and
+    typography controls hidden;
+14. the pdf.js fallback pager renders a real PDF standalone;
+15. the scripted epub-test book's inline script does not execute —
+    asserted via the CSP refusal in the console and by the marker
+    div keeping its original text inside the blob iframe.
+
+The scripted target is `smoke/fixtures/epub-test.epub`, committed
+from the CC0-licensed [johnfactotum/epub-test] repo (provenance in
+`smoke/fixtures/README.md`); it is routed in place of a real EPUB so
+the content-dependent assertions do not depend on the library.
+
+[johnfactotum/epub-test]: https://github.com/johnfactotum/epub-test
 
 ### Known dev-dependency advisories
 
@@ -48,6 +107,74 @@ transitive dependency of linkedom (excessive CPU or stack use on
 deeply nested documents). They are dev-only: linkedom runs in the
 node test suite against trusted local input and ships in nothing that
 is deployed. Accepted as dev-only (2026-12-27).
+
+## Deploy
+
+The deploy is a file copy of the three deployed files into the
+library root; syncthing propagates them to the webserver within
+~10–15 s. `make deploy` stays a stub until the pre-deploy review
+panel has run over the finished branch (plan step 11).
+
+1. Copy `index.html`, `app.js`, `query.js` into the library root
+   (beside `metadata.db`).
+2. Verify `GET /` serves the page and that author/title
+   subdirectories still get their `mod_autoindex` listings (the root
+   listing is superseded by `index.html` — the accepted trade-off).
+3. Run calibre's **Check Library** on the library and confirm it does
+   not flag the three root files (the step exists to prove calibre
+   tolerates the extra root files; re-run it after any calibre
+   upgrade).
+4. Read the live page once on a phone and a desktop browser.
+
+Apache notes:
+
+- The synced root `.htaccess` is live configuration (basic auth).
+  Apache's default config denies web access to `.ht*` files, so the
+  synced `.htpasswd` is not downloadable — **verify that on the
+  server**, since that default denial is the only guard on the live
+  credential file.
+- Optional `mod_deflate` for the db is safe: the db-load validation
+  ignores `Content-Length` whenever the response carries a
+  `Content-Encoding`, because transparent gzip shrinks or drops the
+  header. Do not add a `Content-Length`-based external check.
+
+## Security
+
+The page renders EPUB content same-origin through blob: iframes, so
+a meta CSP inside `index.html` — first element of `<head>`, before
+any script or link — is the script jail that contains semi-untrusted
+book content:
+
+```text
+default-src 'self'; script-src 'self' https://cdn.jsdelivr.net
+'wasm-unsafe-eval'; worker-src blob: https://cdn.jsdelivr.net;
+img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:;
+font-src 'self' blob: data:; media-src 'self' blob:;
+connect-src 'self' blob: data: https://cdn.jsdelivr.net;
+frame-src blob:; object-src 'none'; form-action 'none'; base-uri 'self'
+```
+
+Load-bearing details:
+
+- `'wasm-unsafe-eval'` — sql.js instantiates its SQLite wasm.
+- `worker-src blob:` — pdf.js wraps its CDN worker script in a blob
+  module worker when the page origin differs from the CDN.
+- `frame-src blob:` — foliate-js renders sections as blob: iframes
+  that inherit this policy; the epub-test smoke test proves the
+  inline scripts inside them do not run.
+- `style-src 'unsafe-inline'` — Lit-injected styles. The app's own
+  CSS lives in Lit static styles and a constructed global stylesheet;
+  `script-src` stays without `'unsafe-inline'`.
+- `media-src 'self' blob:` — EPUB-embedded audio/video.
+- The CSP ships as a `<meta>` (not in `.htaccess`) so it travels with
+  the file-copy deploy and cannot take the site down; editing the
+  live `.htaccess` risks a 500 if `AllowOverride` lacks `FileInfo`.
+
+The db contains no secrets — same-origin basic auth is its only
+guard, which suffices. Blurbs are sanitized with a tag/attribute/
+scheme allowlist (see `sanitizeBlurb` in query.js and its node
+tests) before rendering. Reading positions live per-browser in
+localStorage; nothing is written back into the library.
 
 ## CDN pins (verified 2026-12-27)
 
@@ -70,7 +197,9 @@ fetched as part of the closure walk:
 
 jsDelivr's `+esm` build resolves dependencies per package, so two
 `lit-html` and two `@lit/reactive-element` versions coexist in the
-graph; the app's classes come from the `lit-element` re-export chain.
+graph; the app's classes, `html`, `css`, and `nothing` all come from
+the `lit-element` re-export chain (the 3.3.1 copies), so no
+cross-instance directives are in play.
 
 ### sql.js 1.17.0
 
@@ -113,7 +242,9 @@ Vendored builds shipped inside foliate-js at the pin:
   files, passed as `cMapUrl`), and `standard_fonts/` (16 files:
   14 Foxit/Liberation faces plus 2 license files, passed as
   `standardFontDataUrl`). `wasmUrl` is not passed — pdf.js falls
-  back to its JS image-conversion path.
+  back to its JS image-conversion path. The reader's PDF fallback
+  pager uses this same vendored pdf.js — there is no separate
+  pdfjs-dist pin.
 - `vendor/zip.js` — `@zip.js/zip.js` `^2.7.52` build
 - `vendor/fflate.js` — `fflate` `^0.8.2` build
 
@@ -122,11 +253,15 @@ Vendored builds shipped inside foliate-js at the pin:
 Every URL in all three closures (including all dynamically imported
 targets and runtime-fetched assets) is served from
 `cdn.jsdelivr.net`; no import escapes to another host. The CSP in
-`index.html` therefore needs no host beyond `https://cdn.jsdelivr.net`
-in `script-src`, `worker-src`, and `connect-src`.
+`index.html` therefore needs no host beyond
+`https://cdn.jsdelivr.net` in `script-src`, `worker-src`, and
+`connect-src`.
 
 ### Test fixture privacy
 
 `make setup` copies `/home/mh21/Documents/Ebooks/metadata.db` to
 `tests/metadata.db`. The copy is **gitignored and never committed**:
-it contains personal blurbs and reading positions.
+it contains personal blurbs and reading positions. The smoke suite
+additionally reads the live library db directly (`EBOOKS_LIBRARY`,
+default `/home/mh21/Documents/Ebooks`) to compute its expected
+values — also never copied into the repo.
