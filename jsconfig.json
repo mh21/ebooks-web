@@ -11,5 +11,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["app.js", "query.js", "foliate-view.d.ts"]
+  "include": ["app.js", "query.js", "cdn-modules.d.ts", "foliate-view.d.ts"]
 }

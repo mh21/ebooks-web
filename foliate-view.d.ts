@@ -9,25 +9,52 @@
  * (the page fetches books itself and passes a File, keeping the
  * name-based and magic-byte format detection), init({lastLocation})
  * resolves a stored CFI exactly, search() is an async generator, the
- * relocate detail carries {cfi, fraction} (plus more the page does
- * not consume), and setStyles exists only on the paginator renderer —
- * call it as view.renderer.setStyles?.(css).
+ * relocate detail carries {cfi, fraction, section, location, tocItem}
+ * (plus more the page does not consume), resolveNavigation() returns
+ * undefined for targets it cannot resolve (the page uses that to
+ * reset stale stored CFIs), and setStyles exists only on the
+ * paginator renderer — call it as view.renderer.setStyles?.(css).
  */
+
+/** One TOC entry: nested via subitems. */
+interface FoliateTocItem {
+  label: string;
+  href: string;
+  subitems?: FoliateTocItem[] | null;
+}
 
 /** The relocate detail (and `view.lastLocation`) subset the page consumes. */
 interface FoliateLocation {
   cfi: string;
   fraction: number;
+  /** Present when the book reports per-section progress (always for PDF). */
+  section?: { current: number; total: number };
+  location?: { current: number; next: number; total: number };
+  /** The enclosing TOC entry, when the book has a TOC. */
+  tocItem?: FoliateTocItem | null;
 }
 
-/** What view.search() yields: section hits, or book-search progress and results. */
+/** What view.search() yields: book-search progress, section hits, done. */
 type FoliateSearchResult =
-  | { cfi: string; excerpt: string }
   | { progress: number }
-  | { index: number; subitems: { cfi: string; excerpt: string }[] };
+  | { label: string; subitems: { cfi: string; excerpt: string }[] }
+  | { cfi: string; excerpt: string }
+  | "done";
 
 interface FoliateViewEventMap {
   relocate: CustomEvent<FoliateLocation>;
+  load: CustomEvent<{ doc: Document; index: number }>;
+}
+
+/** A resolved navigation target; undefined when the target is stale. */
+interface FoliateTarget {
+  index: number;
+  anchor?: unknown;
+}
+
+/** The book object view.open() produces; only the consumed subset. */
+interface FoliateBook {
+  toc?: FoliateTocItem[] | null;
 }
 
 /**
@@ -49,6 +76,8 @@ interface FoliateView extends HTMLElement {
   isFixedLayout: boolean;
   /** The latest relocate payload. */
   lastLocation: FoliateLocation | null;
+  /** The opened book (metadata, TOC). */
+  book: FoliateBook;
   /** Open a book; strings and Blobs go through foliate's format detection. */
   open(book: File | Blob | string | object): Promise<void>;
   /** Resolve a stored CFI exactly; starts at the beginning when absent. */
@@ -56,11 +85,25 @@ interface FoliateView extends HTMLElement {
     lastLocation?: string;
     showTextStart?: boolean;
   }): Promise<void>;
+  /** Resolve any navigation target; undefined when it cannot be resolved. */
+  resolveNavigation(
+    target: string | number | { fraction: number },
+  ): FoliateTarget | undefined;
   /** Incremental search; `index` restricts it to one section. */
   search(options: {
     query: string;
     index?: number;
   }): AsyncGenerator<FoliateSearchResult>;
+  /** Remove all search-result highlights. */
+  clearSearch(): void;
+  /** Navigate to a TOC href, CFI, or fraction. */
+  goTo(target: string | number | { fraction: number }): Promise<unknown>;
+  goToFraction(fraction: number): Promise<void>;
+  /** Page turns, direction-aware (RTL books flip). */
+  goLeft(): Promise<void>;
+  goRight(): Promise<void>;
+  prev(): Promise<void>;
+  next(): Promise<void>;
   close(): void;
   addEventListener<K extends keyof FoliateViewEventMap>(
     type: K,

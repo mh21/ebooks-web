@@ -5,14 +5,26 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src blob: https://cdn.jsdelivr.net; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; font-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data: https://cdn.jsdelivr.net; frame-src blob:; object-src 'none'; form-action 'none'; base-uri 'self'"
     />
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
+    <link rel="icon" href="data:," />
     <title>Ebooks</title>
   </head>
   <body>
-    <p>The catalog UI arrives with the app implementation wave.</p>
+    <noscript>
+      <p>
+        This catalog needs JavaScript to load the library database. The library
+        tree itself stays browsable: every author and title subdirectory keeps
+        its plain directory listing.
+      </p>
+    </noscript>
+    <catalog-app>
+      <p>Loading the catalog…</p>
+    </catalog-app>
     <script type="module" src="app.js"></script>
   </body>
 </html>
