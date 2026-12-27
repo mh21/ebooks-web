@@ -304,3 +304,10 @@ targets and runtime-fetched assets) is served from
 it contains personal blurbs and reading positions. The smoke suite
 additionally reads the live library db directly (`EBOOKS_LIBRARY`)
 to compute its expected values — also never copied into the repo.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The runtime dependency chain is
+permissive throughout: foliate-js (MIT), sql.js (MIT), Lit
+(BSD-3-Clause), the vendored pdf.js (Apache-2.0), zip.js
+(BSD-3-Clause), and fflate (MIT).

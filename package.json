@@ -3,6 +3,12 @@
   "private": true,
   "type": "module",
   "description": "Static web catalog with embedded reader for a Calibre library",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mh21/ebooks-web.git"
+  },
+  "homepage": "https://github.com/mh21/ebooks-web#readme",
   "engines": {
     "node": ">=20"
   },
