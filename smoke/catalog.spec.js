@@ -2,7 +2,14 @@
 // the grid count matches, search filters, and the db-error banner
 // appears with a working retry.
 
-import { expect, gridReady, records, searchCount, test } from "./helpers.js";
+import {
+  deepHit,
+  expect,
+  gridReady,
+  records,
+  searchCount,
+  test,
+} from "./helpers.js";
 
 test("boots under the CSP with no violations", async ({ page }) => {
   const problems = [];
@@ -45,6 +52,25 @@ test("db loads and the grid shows every book", async ({ page }) => {
   await expect(page.locator(".card")).toHaveCount(records.length, {
     timeout: 30_000,
   });
+});
+
+test("the detail drawer overlays the header, dimming everything behind it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const box = await page.locator("input.search").boundingBox();
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  // The sticky header must sit BELOW the overlay: the shadow-pierced
+  // hit at the search input's center is the scrim, not the header.
+  const hit = await deepHit(
+    page,
+    box.x + box.width / 2,
+    box.y + box.height / 2,
+  );
+  expect(hit.cls).toContain("scrim");
+  expect(hit.inHeader).toBe(false);
 });
 
 test("search filters the grid", async ({ page }) => {

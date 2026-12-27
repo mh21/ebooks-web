@@ -10,12 +10,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   biggestRenderable,
+  deepHit,
   epubHost,
   gridReady,
   expect,
   openThroughUi,
   progressEntry,
   readerState,
+  readerTextWidth,
   routeFixture,
   test,
   waitForReaderOpen,
@@ -27,10 +29,23 @@ test.beforeEach(async ({ page }) => {
 
 test("an EPUB opens with progress advancing", async ({ page }) => {
   await page.goto("/");
+  const headerBox = await page.locator("input.search").evaluate(() => {
+    const rect = document
+      .querySelector("catalog-app")
+      ?.shadowRoot?.querySelector("input.search")
+      ?.getBoundingClientRect();
+    return rect
+      ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+      : null;
+  });
   await openThroughUi(page, epubHost.record);
   await waitForReaderOpen(page);
   // The loading overlay is gone and the reader chrome is up.
   await expect(page.locator("reader-dialog .toolbar.top")).toBeVisible();
+  // The full-viewport dialog overlays the catalog header too.
+  const hit = await deepHit(page, headerBox.x, headerBox.y);
+  expect(hit.inHeader).toBe(false);
+  expect(hit.cls).not.toContain("search");
   await expect
     .poll(async () => (await readerState(page))?.location?.fraction)
     .toBeGreaterThanOrEqual(0);
@@ -272,6 +287,39 @@ test("closing during the open flow and reopening works", async ({ page }) => {
     .poll(async () => (await readerState(page))?.location?.fraction ?? -1)
     .toBeGreaterThanOrEqual(0);
   expect(await progressEntry(page, epubHost.record.uuid)).not.toBeNull();
+});
+
+test("both flows render a sane measure at the desktop breakpoint", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  // The paginator parses max-inline-size as a bare px number; the
+  // app computes it from rem. Pin the scrolled flow against the
+  // 42-rem measure (a rem value that slipped through would render
+  // 42-px ≈ 4-character lines).
+  await expect
+    .poll(() => readerTextWidth(page), { timeout: 20_000 })
+    .toBeGreaterThan(400);
+  const paginated = await readerTextWidth(page);
+  await page.mouse.move(200, 300);
+  await page
+    .locator("reader-dialog .desktop-controls .control")
+    .filter({ hasText: "Flow" })
+    .click();
+  await page.waitForTimeout(1200);
+  const expected = await page.evaluate(() =>
+    Math.round(
+      parseFloat(getComputedStyle(document.documentElement).fontSize) * 42,
+    ),
+  );
+  await expect
+    .poll(() => readerTextWidth(page), { timeout: 20_000 })
+    .toBeGreaterThanOrEqual(expected - 40);
+  const scrolled = await readerTextWidth(page);
+  expect(scrolled).toBeLessThanOrEqual(expected + 16);
+  expect(scrolled).toBeGreaterThan(paginated - 400);
 });
 
 test("external links honor the page's scheme allowlist", async ({ page }) => {

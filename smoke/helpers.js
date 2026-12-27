@@ -217,6 +217,52 @@ export async function gridReady(page) {
   });
 }
 
+/**
+ * Shadow-piercing elementFromPoint: the document-level API retargets
+ * to shadow hosts (every hit would land on catalog-app), so walk the
+ * open shadow roots manually.
+ * @param {import("@playwright/test").Page} page
+ * @param {number} x
+ * @param {number} y
+ * @returns {Promise<{cls: string, tag: string, inHeader: boolean}>}
+ */
+export async function deepHit(page, x, y) {
+  return page.evaluate(
+    ({ x, y }) => {
+      const deep = (el) => {
+        for (let i = 0; i < 10 && el?.shadowRoot; i++) {
+          const inner = el.shadowRoot.elementFromPoint(x, y);
+          if (!inner || inner === el) break;
+          el = inner;
+        }
+        return el;
+      };
+      const el = deep(document.elementFromPoint(x, y));
+      return {
+        cls: String(el?.className ?? ""),
+        tag: el?.localName ?? "",
+        inHeader: !!el?.closest?.(".header"),
+      };
+    },
+    { x, y },
+  );
+}
+
+/**
+ * The width of the first text block inside the reader's blob frame —
+ * the rendered measure, as opposed to the frame viewport.
+ * @param {import("@playwright/test").Page} page
+ */
+export async function readerTextWidth(page) {
+  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+  if (!frame) return null;
+  return frame.evaluate(
+    () =>
+      document.querySelector("p, h1, h2, h3")?.getBoundingClientRect().width ??
+      -1,
+  );
+}
+
 // An auto fixture, not a beforeEach hook: module-scope hooks attach
 // only to the first file that imports the module, so later spec
 // files would silently skip them. Auto fixtures run per test for

@@ -446,11 +446,13 @@ class BookDrawer extends LitElement {
       position: fixed;
       inset: 0;
       background: var(--scrim);
+      z-index: 20;
     }
     .drawer {
       position: fixed;
       inset-block: 0;
       inset-inline-end: 0;
+      z-index: 21;
       box-sizing: border-box;
       width: min(32rem, 100vw);
       overflow-y: auto;
@@ -609,6 +611,20 @@ function fmtRating(rating) {
 
 /** One page position from the fallback pager. */
 /** @typedef {"fit-width" | "fit-page" | number} ZoomMode */
+
+/**
+ * The paginator parses its max-inline-size with parseFloat — a bare
+ * px number ("42rem" would render 42 px-wide scrolled text). Compute
+ * px from rem so the browser font scale still applies; the board's
+ * measure design is 32–44 rem per column.
+ * @param {number} rem
+ * @returns {string}
+ */
+function measurePx(rem) {
+  const font =
+    parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  return `${Math.round(font * rem)}px`;
+}
 
 /**
  * The pdf.js fallback pager for PDFs the foliate adapter cannot
@@ -1289,7 +1305,10 @@ class ReaderDialog extends LitElement {
     if (!view) return;
     const renderer = view.renderer;
     renderer.setAttribute("flow", this.flow);
-    renderer.setAttribute("max-inline-size", this.narrow ? "34rem" : "42rem");
+    // px, via measurePx: the paginator's parseFloat must never see
+    // a rem value (42rem parsed as 42 px gives ~4-character lines
+    // in scrolled flow).
+    renderer.setAttribute("max-inline-size", measurePx(this.narrow ? 34 : 42));
     renderer.setAttribute(
       "max-column-count",
       String(this.fixed ? 1 : this.columns),
@@ -2120,6 +2139,11 @@ class ReaderDialog extends LitElement {
       color: var(--fg);
       font: inherit;
       cursor: pointer;
+      /* Flex-center every glyph; a plain inline button box leaves
+      flex-displayed glyphs (⋮) top-aligned in the 44 px box. */
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
     .toolbar button:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
@@ -2357,14 +2381,16 @@ class ReaderDialog extends LitElement {
     .hit:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
-    .more-toggle {
+    /* The more specific selector keeps the desktop hide winning
+    against .toolbar button's flex display. */
+    .toolbar button.more-toggle {
       display: none;
     }
     @media (max-width: 699px) {
       .desktop-controls {
         display: none;
       }
-      .more-toggle {
+      .toolbar button.more-toggle {
         display: inline-flex;
       }
       .pct {
