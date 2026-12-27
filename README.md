@@ -30,7 +30,8 @@ make lint       # eslint . (flat config)
 make fmt        # prettier --write . (defaults)
 make fmt-check  # prettier --check . — clean when formatting is current
 make smoke      # playwright test — serves the library, see below
-make deploy     # stub — gated behind the pre-deploy review panel
+make deploy     # cp index.html, app.js, query.js into the library root (LIBRARY)
+make check-library  # calibre Check Library headlessly, read-only (see Deploy)
 ```
 
 Node ≥ 20 is required for the dev tooling (`node --test`).
@@ -112,18 +113,25 @@ is deployed. Accepted as dev-only (2026-12-27).
 
 The deploy is a file copy of the three deployed files into the
 library root; syncthing propagates them to the webserver within
-~10–15 s. `make deploy` stays a stub until the pre-deploy review
-panel has run over the finished branch (plan step 11).
+~10–15 s. `make deploy` copies `index.html`, `app.js`, `query.js`
+into `LIBRARY` (default `/home/mh21/Documents/Ebooks`; override with
+`make deploy LIBRARY=…`) and lists the deployed files.
 
-1. Copy `index.html`, `app.js`, `query.js` into the library root
-   (beside `metadata.db`).
+1. `make deploy` — the three files land beside `metadata.db`.
 2. Verify `GET /` serves the page and that author/title
    subdirectories still get their `mod_autoindex` listings (the root
    listing is superseded by `index.html` — the accepted trade-off).
-3. Run calibre's **Check Library** on the library and confirm it does
-   not flag the three root files (the step exists to prove calibre
-   tolerates the extra root files; re-run it after any calibre
-   upgrade).
+3. Run calibre's **Check Library** over the library with
+   `make check-library`: it drives calibre's own `CheckLibrary`
+   class through a read-only sqlite adapter, so the verification
+   cannot mutate the library. calibre reports every non-calibre
+   root file as an "Invalid author" — the live `.htaccess`,
+   `.htpasswd`, and `c2o_thumbnailHeight.dat` already sit in that
+   category — so the pass criterion is that the only delta a deploy
+   introduces is the three app files appearing in that list, with
+   every book-level count unchanged. Re-run after any calibre
+   upgrade, and add the file names to Check Library's ignore field
+   (in the GUI dialog) if a clean report is wanted.
 4. Read the live page once on a phone and a desktop browser.
 
 Apache notes:

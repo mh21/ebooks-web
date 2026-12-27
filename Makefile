@@ -1,6 +1,7 @@
-DB_SOURCE ?= /home/mh21/Documents/Ebooks/metadata.db
+LIBRARY ?= /home/mh21/Documents/Ebooks
+DB_SOURCE ?= $(LIBRARY)/metadata.db
 
-.PHONY: setup test check lint fmt fmt-check smoke deploy
+.PHONY: setup test check lint fmt fmt-check smoke deploy check-library
 
 setup:
 	npm install
@@ -26,4 +27,8 @@ smoke:
 	npx playwright test
 
 deploy:
-	@echo "deploy: gated behind the pre-deploy review panel (plan step 11)" >&2; exit 1
+	cp index.html app.js query.js "$(LIBRARY)/"
+	@ls -l --time-style=long-iso "$(LIBRARY)/index.html" "$(LIBRARY)/app.js" "$(LIBRARY)/query.js"
+
+check-library:
+	calibre-debug scripts/check_library.py "$(LIBRARY)"
