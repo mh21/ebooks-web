@@ -66,6 +66,8 @@ interface FoliateBook {
    */
   rendition?: { layout?: string; spread?: string; viewport?: string };
   sections?: { id: number }[];
+  /** PDF adapter: resolves a TOC href to a page index. */
+  splitTOCHref?(href: string): Promise<[number, unknown]>;
 }
 
 /**

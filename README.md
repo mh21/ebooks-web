@@ -152,8 +152,12 @@ Assertions, per the design board's testing tier 2:
     (fit-page → fit-width → 1.25×–4× viewport-relative rungs) walks
     via ± steppers on both breakpoints with a fading toast
     announcement, ctrl+scroll steps the ladder, the mobile ⋮ sheet
-    carries the Paginated/Continuous toggle, and a touch drag pans
-    the zoomed page through the renderer's native scroll;
+    carries the Continuous-scroll switch (TOC and search work in
+    every mode — continuous resolves TOC through the kept-alive
+    book and searches the fallback's own text layer), a touch drag
+    pans the zoomed page through the renderer's native scroll, and
+    the reader locks the page scroll while open (no chained scroll,
+    no phantom scrollbar);
 16. the scripted epub-test book's inline script does not execute —
     asserted via the CSP refusal in the console and by the marker
     div keeping its original text inside the blob iframe.

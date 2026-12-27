@@ -465,7 +465,7 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
     .toBe(true);
 });
 
-test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
+test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", async ({
   page,
 }) => {
   await page.goto("/");
@@ -473,23 +473,26 @@ test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
   await waitForReaderOpen(page);
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
 
-  // The sheet shows exactly the two layout choices for a PDF; the
-  // reflowable-only entries stay hidden.
-  await page.locator("reader-dialog .more-toggle").click();
-  const sheet = page.locator("reader-dialog .sheet.open");
-  await expect(sheet).toBeVisible();
-  await expect(
-    sheet.locator(".control", { hasText: "Paginated" }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    sheet.locator(".control", { hasText: "Continuous scroll" }),
-  ).toHaveAttribute("aria-pressed", "false");
+  // The sheet shows TOC, search, and the Continuous-scroll switch;
+  // the reflowable-only entries stay hidden.
+  const openSheet = async () => {
+    await page.locator("reader-dialog .more-toggle").click();
+    await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
+    return page.locator("reader-dialog .sheet.open");
+  };
+  const sheet = await openSheet();
+  await expect(sheet.locator(".control", { hasText: "TOC" })).toHaveCount(1);
+  await expect(sheet.locator(".control", { hasText: "Search" })).toHaveCount(1);
+  await expect(sheet.locator(".switch")).toHaveAttribute(
+    "aria-checked",
+    "false",
+  );
   await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(0);
   await expect(sheet.locator(".control", { hasText: "Cols:" })).toHaveCount(0);
 
-  // Toggle to continuous: the sheet auto-closes, the fallback engages,
-  // and the tap zones are gone (native scrolling owns the surface).
-  await sheet.locator(".control", { hasText: "Continuous scroll" }).click();
+  // Flip the switch: the mode changes and the sheet auto-closes like
+  // every sheet action; the zones are gone (native scrolling).
+  await sheet.locator(".switch").click();
   await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
@@ -497,9 +500,64 @@ test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
   await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
   await expect(page.locator("reader-dialog [data-tapzone]")).toHaveCount(0);
 
-  // The scrub bar renders in continuous mode and scrubs the column.
+  // Reopened, the sheet reflects the mode — and TOC and search are
+  // still there (the entries no longer vanish in continuous mode).
+  const sheet2 = await openSheet();
+  await expect(sheet2.locator(".switch")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await expect(sheet2.locator(".control", { hasText: "TOC" })).toHaveCount(1);
+  await expect(sheet2.locator(".control", { hasText: "Search" })).toHaveCount(
+    1,
+  );
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(1);
+  await page.locator("reader-dialog .panel-scrim").tap({
+    position: { x: 195, y: 400 },
+  });
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+
+  // Search in continuous mode: the fallback's text layer finds the
+  // query and a hit jumps the column.
   const indicator = page.locator("reader-dialog .page-indicator");
   await expect(indicator).toContainText(/Page 1 of \d+/);
+  const openSearch = async () => {
+    const s = await openSheet();
+    await s.locator(".control", { hasText: "Search" }).click();
+    await expect(
+      page.locator("reader-dialog .search-panel.open"),
+    ).toBeVisible();
+  };
+  await openSearch();
+  await page.locator("reader-dialog .search-panel input").fill("the");
+  await expect
+    .poll(
+      async () => page.locator("reader-dialog .search-panel .group").count(),
+      { timeout: 20000 },
+    )
+    .toBeGreaterThan(0);
+  const groups = page.locator("reader-dialog .search-panel .group");
+  const lastGroup = groups.nth((await groups.count()) - 1);
+  const lastLabel = (
+    await lastGroup.locator(".group-label").innerText()
+  ).trim();
+  const targetPage = Number(lastLabel.match(/Page (\d+)/)?.[1] ?? 1);
+  await lastGroup.locator(".hit").first().click();
+  await expect
+    .poll(async () =>
+      Number((await indicator.innerText()).match(/Page (\d+)/)?.[1] ?? 0),
+    )
+    .toBe(targetPage);
+
+  // TOC in continuous mode opens (the corpus PDF has no outline, so
+  // the panel carries its empty state).
+  await page.keyboard.press("Escape");
+  const sheet3 = await openSheet();
+  await sheet3.locator(".control", { hasText: "TOC" }).click();
+  await expect(page.locator("reader-dialog .toc.open")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // The scrub bar renders in continuous mode and scrubs the column.
   const total = Number((await indicator.innerText()).split("of")[1]?.trim());
   await page.locator("reader-dialog .scrubber").fill("0.9");
   await expect
@@ -535,11 +593,10 @@ test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(chromeBefore);
 
-  // Back to paginated: the zones return and page again.
-  await page.locator("reader-dialog .more-toggle").click();
-  await page
-    .locator("reader-dialog .sheet.open .control", { hasText: "Paginated" })
-    .click();
+  // Back to paginated: the switch flips off, the zones return and
+  // page again.
+  const sheet4 = await openSheet();
+  await sheet4.locator(".switch").click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
     .toBe("spread");
@@ -554,7 +611,9 @@ test("mobile PDF: the ⋮ sheet's layout section and continuous mode", async ({
     .toBeGreaterThan(section);
 });
 
-test("the reflowable sheet carries no layout section", async ({ page }) => {
+test("the reflowable sheet carries TOC and search but no layout switch", async ({
+  page,
+}) => {
   await routeFixture(page, epubHost);
   await page.goto("/");
   await gridReady(page);
@@ -563,12 +622,9 @@ test("the reflowable sheet carries no layout section", async ({ page }) => {
   await page.locator("reader-dialog .more-toggle").click();
   const sheet = page.locator("reader-dialog .sheet.open");
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator(".control", { hasText: "Paginated" })).toHaveCount(
-    0,
-  );
-  await expect(
-    sheet.locator(".control", { hasText: "Continuous scroll" }),
-  ).toHaveCount(0);
+  await expect(sheet.locator(".switch")).toHaveCount(0);
+  await expect(sheet.locator(".control", { hasText: "TOC" })).toHaveCount(1);
+  await expect(sheet.locator(".control", { hasText: "Search" })).toHaveCount(1);
   await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(1);
 });
 

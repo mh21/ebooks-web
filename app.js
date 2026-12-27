@@ -873,6 +873,38 @@ class PdfFallback extends LitElement {
   }
 
   /**
+   * Page-wise text search over the pdf.js document: yields per-page
+   * hit groups ({label, subitems}) and progress ({progress}), the
+   * shape the dialog's search loop consumes.
+   * @param {string} query
+   */
+  async *search(query) {
+    const doc = /** @type {any} */ (this.#doc);
+    const needle = query.toLowerCase();
+    if (!doc || !needle) return;
+    for (let n = 1; n <= doc.numPages; n++) {
+      const text = (await (await doc.getPage(n)).getTextContent()).items
+        .map((/** @type {{str: string}} */ item) => item.str)
+        .join(" ");
+      const lower = text.toLowerCase();
+      const excerpts = [];
+      let at = lower.indexOf(needle);
+      while (at !== -1 && excerpts.length < 5) {
+        excerpts.push(
+          text.slice(Math.max(0, at - 40), at + needle.length + 40).trim(),
+        );
+        at = lower.indexOf(needle, at + needle.length);
+      }
+      if (excerpts.length)
+        yield {
+          label: `Page ${n}`,
+          subitems: excerpts.map((excerpt) => ({ page: n, excerpt })),
+        };
+      yield { progress: n / doc.numPages };
+    }
+  }
+
+  /**
    * In continuous mode the tap zones are gone (they would block the
    * native scroll); a tap on the content toggles the chrome, so the
    * wrap reports taps to the dialog. The browser suppresses the
@@ -1159,8 +1191,11 @@ class PdfFallback extends LitElement {
       const viewport = pdfPage.getViewport({ scale: zoom * ratio });
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-      canvas.style.width = `${viewport.width / ratio}px`;
-      canvas.style.height = `${viewport.height / ratio}px`;
+      // Floor the CSS size: a fractional canvas a sub-pixel larger
+      // than the wrap at a fit rung would expose a scrollable sliver
+      // (the Firefox phantom scrollbar); the pixel buffer stays exact.
+      canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
+      canvas.style.height = `${Math.floor(viewport.height / ratio)}px`;
       this.rendering = true;
       const task = pdfPage.render({
         canvasContext: /** @type {CanvasRenderingContext2D} */ (
@@ -1384,7 +1419,7 @@ class ReaderDialog extends LitElement {
     this.searchOpen = false;
     this.searchQuery = "";
     this.searchResults =
-      /** @type {{label: string, subitems: {cfi: string, excerpt: string}[]}[]} */ ([]);
+      /** @type {{label: string, subitems: {cfi?: string, page?: number, excerpt: string}[]}[]} */ ([]);
     this.searchProgress = 0;
     this.searching = false;
     this.location = /** @type {FoliateLocation | null} */ (null);
@@ -1416,6 +1451,7 @@ class ReaderDialog extends LitElement {
     this.#searchTimer = 0;
     this.#renditionSpread = null;
     this.#renditionCaptured = false;
+    this.#book = null;
     const prefs = readPrefs();
     this.fontSize = prefs.fontSize ?? 100;
     this.flow = prefs.flow ?? "paginated";
@@ -1440,6 +1476,7 @@ class ReaderDialog extends LitElement {
   #wheelAcc = 0;
   #wheelAt = 0;
   #toastTimer = 0;
+  #book = /** @type {FoliateBook | null} */ (null);
   #panState = /** @type {{
     surface: HTMLElement,
     zone: Element,
@@ -1488,6 +1525,8 @@ class ReaderDialog extends LitElement {
     this.removeEventListener("click", this.#swallowPanClick, true);
     this.#narrowQuery.removeEventListener("change", this.#onBreakpoint);
     this.#coarseQuery.removeEventListener("change", this.#onBreakpoint);
+    // A dialog removed while open must not leave the page locked.
+    document.documentElement.style.overflow = "";
   }
 
   /**
@@ -1529,6 +1568,7 @@ class ReaderDialog extends LitElement {
     );
     this.#renditionSpread = null;
     this.#renditionCaptured = false;
+    this.#book = null;
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
       this.#file = await this.#fetchBook(bookUrl(record, entry), entry, token);
@@ -1570,6 +1610,7 @@ class ReaderDialog extends LitElement {
     this.#file = null;
     this.#target = null;
     this.#toc = [];
+    this.#book = null;
     this.state = "closed";
     this.fallback = false;
     this.sheetOpen = false;
@@ -1645,6 +1686,9 @@ class ReaderDialog extends LitElement {
       if (token !== this.#generation) return;
       this.fixed = view.isFixedLayout;
       this.#toc = view.book.toc ?? [];
+      // The book outlives the view: continuous mode tears the view
+      // down but TOC hrefs still resolve through the book.
+      this.#book = view.book;
       this.#applyLayout();
       this.#applyStyles();
       if (this.fixed) {
@@ -2047,8 +2091,16 @@ class ReaderDialog extends LitElement {
    */
   willUpdate(changed) {
     if (changed.has("dark")) this.toggleAttribute("data-dark", this.dark);
-    if (changed.has("state"))
+    if (changed.has("state")) {
       this.toggleAttribute("hidden", this.state === "closed");
+      // The reader is a fullscreen modal: while it is open the page
+      // behind must not scroll (touchpad gestures at fit rungs would
+      // chain to the catalog and move a scrollbar with nothing the
+      // user can see moving). clip over hidden: no scrollbar, no
+      // scroll container, no chaining.
+      document.documentElement.style.overflow =
+        this.state === "closed" ? "" : "clip";
+    }
     if (changed.has("narrow") || changed.has("coarse")) this.#applyLayout();
   }
 
@@ -2388,19 +2440,22 @@ class ReaderDialog extends LitElement {
   };
 
   async #runSearch() {
-    const view = this.#view;
     const query = this.searchQuery.trim();
-    if (!view || !query) return;
+    if (!query) return;
     const token = ++this.#searchToken;
     this.searchResults = [];
     this.searching = true;
     this.searchProgress = 0;
     try {
-      for await (const result of view.search({ query })) {
+      const generator =
+        this.fallback && this.layoutMode === "continuous"
+          ? this.#fallbackEl()?.search(query)
+          : this.#view?.search({ query });
+      for await (const result of generator ?? []) {
         if (token !== this.#searchToken) return;
         if (result === "done") break;
         if ("progress" in result) {
-          this.searchProgress = result.progress;
+          this.searchProgress = result.progress ?? 0;
           continue;
         }
         if ("subitems" in result) {
@@ -2417,19 +2472,38 @@ class ReaderDialog extends LitElement {
   }
 
   /**
+   * A TOC entry lands on its target: the foliate view navigates by
+   * href; continuous mode resolves the href through the kept-alive
+   * book and jumps the column to the page.
    * @param {string} target
    */
-  #goTo(target) {
-    if (this.#view) this.#nav(this.#view.goTo(target));
+  async #goTo(target) {
+    if (this.fallback && this.layoutMode === "continuous") {
+      try {
+        const [index] = (await this.#book?.splitTOCHref?.(target)) ?? [];
+        if (typeof index === "number")
+          this.#fallbackEl()?.scrollToPage(index + 1);
+      } catch (error) {
+        console.error("ebooks-web: TOC navigation failed", error);
+      }
+    } else if (this.#view) {
+      this.#nav(this.#view.goTo(target));
+    }
     this.tocOpen = false;
     this.#armHide();
   }
 
   /**
-   * @param {string} target
+   * A search hit lands on its target: the foliate view navigates by
+   * CFI; continuous mode jumps the column to the hit's page.
+   * @param {{cfi?: string, page?: number, excerpt: string}} hit
    */
-  #goToResult(target) {
-    if (this.#view) this.#nav(this.#view.goTo(target));
+  #goToResult(hit) {
+    if (this.fallback && this.layoutMode === "continuous") {
+      if (hit.page) this.#fallbackEl()?.scrollToPage(hit.page);
+    } else if (this.#view && hit.cfi) {
+      this.#nav(this.#view.goTo(hit.cfi));
+    }
     this.#armHide();
   }
 
@@ -2693,7 +2767,11 @@ class ReaderDialog extends LitElement {
           ✕
         </button>
         ${
-          this.fallback
+          // TOC and search work in every mode except the paged
+          // fallback (a PDF foliate could not render at all — there
+          // is no book to search); continuous resolves through the
+          // kept-alive book and the fallback's own text layer.
+          this.fallback && this.layoutMode !== "continuous"
             ? nothing
             : html`<button
                   class="icon toc-btn"
@@ -2900,7 +2978,7 @@ class ReaderDialog extends LitElement {
       }
       <div class="sheet ${this.sheetOpen ? "open" : ""}">
         ${
-          this.fallback
+          this.fallback && this.layoutMode !== "continuous"
             ? nothing
             : html`<button
                   class="control"
@@ -2936,25 +3014,28 @@ class ReaderDialog extends LitElement {
                 </button>`
         }
         ${
-          // Fixed layout's mobile layout choices (the desktop toolbar
+          // Fixed layout's mobile layout control (the desktop toolbar
           // carries its own Spread/Single/Scroll control): portrait
-          // renders single pages, so paginated is one choice here.
+          // renders single pages, so paginated is the OFF state.
           this.fixed
             ? html`<button
-                  class="control"
-                  aria-pressed=${this.layoutMode !== "continuous"}
-                  @click=${() => this.#sheetAction(() => this.#setLayout("spread"))}
-                >
-                  Paginated
-                </button>
-                <button
-                  class="control"
-                  aria-pressed=${this.layoutMode === "continuous"}
-                  @click=${() =>
-                    this.#sheetAction(() => this.#setLayout("continuous"))}
-                >
-                  Continuous scroll
-                </button>`
+                type="button"
+                role="switch"
+                class="switch"
+                aria-label="Continuous scroll"
+                aria-checked=${this.layoutMode === "continuous"}
+                @click=${() =>
+                  this.#sheetAction(() =>
+                    this.#setLayout(
+                      this.layoutMode === "continuous"
+                        ? "spread"
+                        : "continuous",
+                    ),
+                  )}
+              >
+                <span class="switch-label">Continuous scroll</span>
+                <span class="track"><span class="thumb"></span></span>
+              </button>`
             : nothing
         }
         ${
@@ -3023,7 +3104,7 @@ class ReaderDialog extends LitElement {
                   (hit) =>
                     html`<button
                       class="hit"
-                      @click=${() => this.#goToResult(hit.cfi)}
+                      @click=${() => this.#goToResult(hit)}
                     >
                       ${hit.excerpt}
                     </button>`,
@@ -3394,11 +3475,64 @@ class ReaderDialog extends LitElement {
     }
     /* The active fit mode reads as a pressed toggle, not a text
     label. */
-    .desktop-controls .control[aria-pressed="true"],
-    .sheet .control[aria-pressed="true"] {
+    .desktop-controls .control[aria-pressed="true"] {
       background: color-mix(in srgb, var(--accent) 18%, transparent);
       color: var(--accent);
       box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    /* The sheet's Continuous-scroll switch: one full-width row,
+    track + thumb sliding on aria-checked. */
+    .sheet .switch {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      width: 100%;
+      min-block-size: 44px;
+      box-sizing: border-box;
+      padding: 0 0.6rem;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    .sheet .switch:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .switch-label {
+      text-align: start;
+    }
+    .switch .track {
+      position: relative;
+      flex-shrink: 0;
+      inline-size: 2.6rem;
+      block-size: 1.5rem;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--fg) 15%, transparent);
+      box-shadow: inset 0 0 0 1px var(--border);
+      transition: background 0.2s;
+    }
+    .switch .thumb {
+      position: absolute;
+      inset-block-start: 50%;
+      inset-inline-start: 0.2rem;
+      inline-size: 1.1rem;
+      block-size: 1.1rem;
+      border-radius: 50%;
+      background: var(--surface);
+      box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+      transition: translate 0.2s;
+      translate: 0 -50%;
+    }
+    .switch[aria-checked="true"] .track {
+      background: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    .switch[aria-checked="true"] .thumb {
+      translate: 1.1rem -50%;
     }
     /* The zoom rung's fading pill — the only zoom-level display. */
     .zoom-toast {

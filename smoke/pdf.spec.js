@@ -418,6 +418,33 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   await wake();
   await expect(page.locator("reader-dialog .pct")).toHaveText("100%");
 
+  // Search works in continuous mode through the fallback's own text
+  // layer; a hit jumps the column back to its page.
+  await page.locator("reader-dialog .search-btn").click();
+  await page.locator("reader-dialog .search-panel input").fill("the");
+  await expect
+    .poll(
+      async () => page.locator("reader-dialog .search-panel .group").count(),
+      {
+        timeout: 20000,
+      },
+    )
+    .toBeGreaterThan(0);
+  const groups = page.locator("reader-dialog .search-panel .group");
+  const first = groups.first();
+  const targetPage = Number(
+    (await first.locator(".group-label").innerText()).match(
+      /Page (\d+)/,
+    )?.[1] ?? 1,
+  );
+  await first.locator(".hit").first().click();
+  await expect
+    .poll(async () =>
+      Number((await probe()).indicator.match(/Page (\d+)/)?.[1] ?? 0),
+    )
+    .toBe(targetPage);
+  await page.keyboard.press("Escape");
+
   // Zoom applies in continuous mode: the numeric zoom relayouts the
   // column (fit-width filled the wrap; 1.25× the PDF's natural size
   // is narrower) and the visible page repaints.
@@ -430,6 +457,87 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   expect(zoomed.slotWidth).toBeGreaterThan(100);
   expect(zoomed.slotWidth).not.toBe(fitWidthSlot);
   await expect.poll(async () => (await probe()).painted).toBeGreaterThan(0);
+});
+
+test("the reader locks the page scroll; fit rungs leave no scroll delta", async ({
+  page,
+}) => {
+  const dims = () =>
+    page.evaluate(() => {
+      const view = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("foliate-view");
+      const r = view?.renderer;
+      return r
+        ? {
+            dx: r.scrollWidth - r.clientWidth,
+            dy: r.scrollHeight - r.clientHeight,
+          }
+        : null;
+    });
+  const docOverflow = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).overflow);
+
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+
+  // The modal locks the page behind it: no chained scroll, no
+  // phantom scrollbar.
+  await expect.poll(docOverflow).toBe("clip");
+
+  // Continuous → paginated: the pager column unmounts fully and the
+  // fresh renderer carries no scrollable residue at the fit-page
+  // default.
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Continuous scroll"]')
+    .click();
+  await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
+  await page.evaluate(() => {
+    const wrap = document
+      .querySelector("catalog-app")
+      ?.shadowRoot?.querySelector("reader-dialog")
+      ?.shadowRoot?.querySelector("pdf-fallback")
+      ?.shadowRoot?.querySelector(".scroll-wrap");
+    if (wrap) wrap.scrollTop = wrap.scrollHeight;
+  });
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Two-page spread"]')
+    .click();
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+  await expect.poll(async () => (await dims())?.dy).toBe(0);
+  expect((await dims())?.dx).toBe(0);
+
+  // Single-page mode at fit-page: the exact fit — zero scrollable
+  // delta on either axis.
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Single page"]')
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("single");
+  await expect.poll(async () => (await dims())?.dy).toBe(0);
+  expect((await dims())?.dx).toBe(0);
+
+  // fit-width: the page height overflows by design (real pan); the
+  // horizontal axis stays exact.
+  await page
+    .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+  await page.waitForTimeout(300);
+  expect((await dims())?.dx).toBe(0);
+  expect((await dims())?.dy).toBeGreaterThan(0);
+
+  // Closing restores the page.
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await readerState(page))?.state ?? "closed")
+    .toBe("closed");
+  await expect.poll(docOverflow).toBe("visible");
 });
 
 test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
