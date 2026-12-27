@@ -3,6 +3,7 @@
 // appears with a working retry.
 
 import {
+  conjunctiveAuthor,
   deepHit,
   expect,
   gridReady,
@@ -88,6 +89,68 @@ test("search filters the grid", async ({ page }) => {
   await expect(page.locator(".card")).toHaveCount(expected);
   const countLine = await page.locator(".count").innerText();
   expect(countLine).toContain(String(expected));
+});
+
+test("facet options are conjunctive: other facets narrow each list", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  await page
+    .locator("select.facet")
+    .nth(0)
+    .selectOption(conjunctiveAuthor.name);
+  await page.waitForTimeout(400);
+  const optionsOf = (index) =>
+    page.evaluate((i) => {
+      const selects = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelectorAll("select.facet");
+      const select = selects?.[i];
+      return select
+        ? [...select.options].map((o) => o.value).filter(Boolean)
+        : [];
+    }, index);
+
+  // With the author facet active, the series and format dropdowns
+  // list exactly that author's values — an empty combination is
+  // unreachable through the dropdowns.
+  const series = await optionsOf(1);
+  expect(new Set(series)).toEqual(new Set([...conjunctiveAuthor.series]));
+  const formats = await optionsOf(3);
+  expect(new Set(formats)).toEqual(new Set([...conjunctiveAuthor.formats]));
+
+  // Combining the author with one of their formats keeps the grid
+  // exactly the author's books in that format.
+  const format = [...conjunctiveAuthor.formats].sort()[0];
+  await page.locator("select.facet").nth(3).selectOption(format);
+  const expected = records.filter(
+    (record) =>
+      record.authors.includes(conjunctiveAuthor.name) &&
+      record.formats.some((entry) => entry.format === format),
+  ).length;
+  await expect(page.locator(".card")).toHaveCount(expected);
+});
+
+test("a conflicting search shows the empty state with a clear action", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  await page
+    .locator("select.facet")
+    .nth(0)
+    .selectOption(conjunctiveAuthor.name);
+  await page.fill("input.search", "zzzqqqxxx");
+  await page.waitForTimeout(400);
+  await expect(page.locator(".card")).toHaveCount(0);
+  await expect(page.locator(".empty-state")).toBeVisible();
+  await page.getByRole("button", { name: "Clear search and filters" }).click();
+  await expect(page.locator(".empty-state")).toHaveCount(0);
+  await expect(page.locator(".card").first()).toBeVisible();
+  const url = new URL(page.url());
+  expect(url.searchParams.get("author")).toBeNull();
+  expect(url.searchParams.get("q")).toBeNull();
 });
 
 test("the db-error banner appears on a failed load and retry recovers", async ({

@@ -25,6 +25,7 @@ the catalog client-side, and renders books with foliate-js.
 make setup      # npm install + copy the live metadata.db into tests/ (gitignored)
                 #   + install the Playwright chromium build
 make test       # node --test, discovering tests/test-*.js
+make coverage   # node --test --experimental-test-coverage over the node-tested code
 make check      # tsc -p jsconfig.json --noEmit --checkJs over the deployed files
 make lint       # eslint . (flat config)
 make fmt        # prettier --write . (defaults)
@@ -35,6 +36,18 @@ make check-library  # calibre Check Library headlessly, read-only (see Deploy)
 ```
 
 Node ≥ 20 is required for the dev tooling (`node --test`).
+
+### Coverage
+
+`make coverage` uses Node's built-in test coverage (no extra
+dependency) over the node-tested deployed code — query.js. As of
+2026-12-27 at the wave-3 head it reports query.js at ~94% lines,
+~89% branches, ~95% functions; the only uncovered range is
+`loadDb` (the browser-glue fetch/sql.js path that node tests cannot
+reach by design). The numbers drift with the code — run the target
+for current values. app.js runs only in the browser: its coverage
+is the Playwright suite's concern and stays out of scope for this
+target.
 
 ### Type checking
 

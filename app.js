@@ -13,11 +13,11 @@ import {
 import {
   SQL_JS_URL,
   bookUrl,
-  buildFacets,
   buildRecords,
   coverUrl,
   loadDb,
   normalizeSearch,
+  preferredFormat,
   sanitizeBlurb,
 } from "./query.js";
 
@@ -44,7 +44,6 @@ const PROGRESS_MAX = 1000;
 
 /** @typedef {import("./query.js").BookRecord} BookRecord */
 /** @typedef {import("./query.js").FormatEntry} FormatEntry */
-/** @typedef {import("./query.js").Facets} Facets */
 
 const THEME_ORDER = /** @type {("auto" | "light" | "dark")[]} */ ([
   "auto",
@@ -2666,7 +2665,6 @@ class CatalogApp extends LitElement {
     dbState: { state: true },
     dbError: { state: true },
     records: { state: true },
-    facets: { state: true },
     search: { state: true },
     sort: { state: true },
     filters: { state: true },
@@ -2682,12 +2680,6 @@ class CatalogApp extends LitElement {
     this.dbState = /** @type {"loading" | "ready" | "error"} */ ("loading");
     this.dbError = /** @type {string | null} */ (null);
     this.records = /** @type {BookRecord[]} */ ([]);
-    this.facets = /** @type {Facets} */ ({
-      authors: {},
-      series: {},
-      tags: {},
-      formats: {},
-    });
     this.search = "";
     this.sort = "title";
     this.filters =
@@ -2701,7 +2693,10 @@ class CatalogApp extends LitElement {
     this.progressMap = /** @type {Map<string, ProgressEntry>} */ (new Map());
     this.theme = storedTheme();
     this.readerOpen = false;
+    this.#applyingUrl = false;
   }
+
+  #applyingUrl;
 
   #searchTimer = 0;
 
@@ -2710,12 +2705,14 @@ class CatalogApp extends LitElement {
     pruneProgress();
     this.#refreshProgress();
     document.addEventListener("keydown", this.#onKeydown);
+    window.addEventListener("popstate", this.#onPopState);
     await this.#load();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.#onKeydown);
+    window.removeEventListener("popstate", this.#onPopState);
   }
 
   async #load() {
@@ -2724,7 +2721,6 @@ class CatalogApp extends LitElement {
     // A retry must not keep serving the previous catalog behind the
     // loading/error state.
     this.records = [];
-    this.facets = { authors: {}, series: {}, tags: {}, formats: {} };
     this.progressMap = new Map();
     try {
       const initSqlJs = /** @type {typeof import("sql.js")} */ (
@@ -2732,10 +2728,12 @@ class CatalogApp extends LitElement {
       );
       const db = await loadDb(initSqlJs);
       this.records = buildRecords(db);
-      this.facets = buildFacets(this.records);
       db.close();
       this.dbState = "ready";
       this.#refreshProgress();
+      // A deep link (query state and/or a #book/#read hash) restores
+      // the view once the records it addresses exist.
+      this.#applyUrl();
     } catch (error) {
       this.dbState = "error";
       this.dbError = error instanceof Error ? error.message : String(error);
@@ -2750,6 +2748,147 @@ class CatalogApp extends LitElement {
       if (entry) map.set(record.uuid, entry);
     }
     this.progressMap = /** @type {Map<string, ProgressEntry>} */ (map);
+  }
+
+  /**
+   * Conjunctive facet counts: each dropdown lists the distinct
+   * values over the books matching all OTHER active facets — never
+   * its own — so an empty combination is unreachable through the
+   * dropdowns. The search box is not part of this (a conflicting
+   * search reaches the empty state instead).
+   * @param {"author" | "series" | "tag" | "format"} facet
+   * @returns {Record<string, number>}
+   */
+  #facetCounts(facet) {
+    const { author, series, tag, format } = this.filters;
+    let list = this.records;
+    if (author && facet !== "author")
+      list = list.filter((r) => r.authors.includes(author));
+    if (series && facet !== "series")
+      list = list.filter((r) => r.series === series);
+    if (tag && facet !== "tag") list = list.filter((r) => r.tags.includes(tag));
+    if (format && facet !== "format")
+      list = list.filter((r) => r.formats.some((e) => e.format === format));
+    const counts =
+      /** @type {Record<"author" | "series" | "tag" | "format", Record<string, number>>} */ ({
+        author: {},
+        series: {},
+        tag: {},
+        format: {},
+      });
+    for (const record of list) {
+      for (const name of record.authors)
+        counts.author[name] = (counts.author[name] ?? 0) + 1;
+      if (record.series != null)
+        counts.series[record.series] = (counts.series[record.series] ?? 0) + 1;
+      for (const name of record.tags)
+        counts.tag[name] = (counts.tag[name] ?? 0) + 1;
+      for (const { format: name } of record.formats)
+        counts.format[name] = (counts.format[name] ?? 0) + 1;
+    }
+    return counts[facet];
+  }
+
+  /**
+   * Serialize the catalog state (search, facets, sort; defaults
+   * omitted) plus a panel hash into the current URL.
+   * @param {"replace" | "push"} mode replaceState while typing and
+   * filtering (no history spam); pushState when a panel opens so
+   * the back button closes it.
+   * @param {string} [hash] The #book/#read hash to carry; omit to
+   * keep the current one.
+   * @returns {void}
+   */
+  #writeUrl(mode, hash) {
+    const params = new URLSearchParams();
+    if (this.search) params.set("q", this.search);
+    for (const [key, value] of Object.entries(this.filters))
+      if (value) params.set(key, value);
+    if (this.sort !== "title") params.set("sort", this.sort);
+    const query = params.toString();
+    const target = `${location.pathname}${query ? `?${query}` : ""}${hash === undefined ? location.hash : hash}`;
+    if (mode === "push") history.pushState(null, "", target);
+    else history.replaceState(null, "", target);
+  }
+
+  #onPopState = () => {
+    this.#applyUrl();
+  };
+
+  /**
+   * Parse the current URL into the view: query state first, then
+   * the panel hash. Never writes the URL back — the action sites
+   * own that, so popstate cannot loop.
+   * @returns {void}
+   */
+  #applyUrl() {
+    this.#applyingUrl = true;
+    try {
+      const params = new URLSearchParams(location.search);
+      this.search = params.get("q") ?? "";
+      const input = /** @type {HTMLInputElement | null} */ (
+        this.renderRoot.querySelector("input.search")
+      );
+      if (input) input.value = this.search;
+      this.filters = {
+        author: params.get("author") ?? "",
+        series: params.get("series") ?? "",
+        tag: params.get("tag") ?? "",
+        format: params.get("format") ?? "",
+      };
+      this.sort = params.get("sort") ?? "title";
+
+      const dialog =
+        this.renderRoot.querySelector("reader-dialog") instanceof ReaderDialog
+          ? /** @type {ReaderDialog} */ (
+              this.renderRoot.querySelector("reader-dialog")
+            )
+          : null;
+      const match = /^#(book|read)\/([\w-]+)/.exec(location.hash);
+      const record = match
+        ? (this.records.find((r) => r.uuid === match[2]) ?? null)
+        : null;
+      if (!match || (!record && match[1] === "book")) {
+        this.selected = null;
+        if (this.readerOpen) dialog?.close();
+        return;
+      }
+      if (!record) {
+        // A #read hash for a record with no renderable format (or an
+        // unknown uuid): fall back to the drawer.
+        this.selected = this.records.find((r) => r.uuid === match?.[2]) ?? null;
+        if (this.readerOpen) dialog?.close();
+        return;
+      }
+      if (match[1] === "read") {
+        this.selected = null;
+        const entry = preferredFormat(record);
+        if (entry) {
+          dialog?.open(record, entry);
+        } else {
+          if (this.readerOpen) dialog?.close();
+          this.selected = record;
+        }
+      } else {
+        if (this.readerOpen) dialog?.close();
+        this.selected = record;
+      }
+    } finally {
+      this.#applyingUrl = false;
+    }
+  }
+
+  /**
+   * @param {BookRecord} record
+   */
+  #openDrawer(record) {
+    this.selected = record;
+    this.#writeUrl("push", `#book/${record.uuid}`);
+  }
+
+  #closeDrawer() {
+    this.selected = null;
+    this.#writeUrl("replace", "");
   }
 
   /** @returns {BookRecord[]} */
@@ -2812,7 +2951,7 @@ class CatalogApp extends LitElement {
         class="card"
         role="button"
         tabindex="0"
-        @click=${() => (this.selected = record)}
+        @click=${() => this.#openDrawer(record)}
         @keydown=${this.#cardKeydown}
       >
         ${
@@ -2865,7 +3004,7 @@ class CatalogApp extends LitElement {
     const index = [
       ...(this.renderRoot.querySelectorAll(".card") ?? []),
     ].indexOf(card);
-    if (index >= 0) this.selected = this.#visible()[index];
+    if (index >= 0) this.#openDrawer(this.#visible()[index]);
   };
 
   #onKeydown = (/** @type {KeyboardEvent} */ event) => {
@@ -2876,7 +3015,7 @@ class CatalogApp extends LitElement {
     )
       return;
     if (event.key === "Escape") {
-      if (this.selected) this.selected = null;
+      if (this.selected) this.#closeDrawer();
     } else if (event.key === "/") {
       event.preventDefault();
       const input = /** @type {HTMLInputElement | null} */ (
@@ -2891,6 +3030,7 @@ class CatalogApp extends LitElement {
     clearTimeout(this.#searchTimer);
     this.#searchTimer = setTimeout(() => {
       this.search = value;
+      this.#writeUrl("replace");
     }, 120);
   };
 
@@ -2901,6 +3041,7 @@ class CatalogApp extends LitElement {
   #setFilter(facet, event) {
     const value = /** @type {HTMLSelectElement} */ (event.target).value;
     this.filters = { ...this.filters, [facet]: value };
+    this.#writeUrl("replace");
   }
 
   #clearFilters() {
@@ -2911,6 +3052,7 @@ class CatalogApp extends LitElement {
       this.renderRoot.querySelector("input.search")
     );
     if (input) input.value = "";
+    this.#writeUrl("replace");
   }
 
   #cycleTheme() {
@@ -2935,8 +3077,10 @@ class CatalogApp extends LitElement {
         <select
           class="sort"
           aria-label="Sort books"
-          @change=${(/** @type {Event} */ e) =>
-            (this.sort = /** @type {HTMLSelectElement} */ (e.target).value)}
+          @change=${(/** @type {Event} */ e) => {
+            this.sort = /** @type {HTMLSelectElement} */ (e.target).value;
+            this.#writeUrl("replace");
+          }}
         >
           ${["title", "author", "series", "date", "rating", "recent"].map(
             (key) =>
@@ -2955,10 +3099,10 @@ class CatalogApp extends LitElement {
         </button>
       </header>
       <div class="facets">
-        ${this.#facetSelect("author", "Author", this.facets.authors)}
-        ${this.#facetSelect("series", "Series", this.facets.series)}
-        ${this.#facetSelect("tag", "Tag", this.facets.tags)}
-        ${this.#facetSelect("format", "Format", this.facets.formats)}
+        ${this.#facetSelect("author", "Author", this.#facetCounts("author"))}
+        ${this.#facetSelect("series", "Series", this.#facetCounts("series"))}
+        ${this.#facetSelect("tag", "Tag", this.#facetCounts("tag"))}
+        ${this.#facetSelect("format", "Format", this.#facetCounts("format"))}
         <span class="count">
           ${countFormat.format(list.length)}
           ${list.length === 1 ? "book" : "books"}
@@ -3002,14 +3146,24 @@ class CatalogApp extends LitElement {
           : nothing
       }
       <main class="grid" aria-label="Books">
-        ${list.map((record) => this.#card(record))}
+        ${
+          list.length === 0
+            ? html`<div class="empty-state">
+                <p>No books match the current search and filters.</p>
+                <button class="retry" @click=${this.#clearFilters}>
+                  Clear search and filters
+                </button>
+              </div>`
+            : list.map((record) => this.#card(record))
+        }
       </main>
       <book-drawer
         .record=${this.selected}
-        @close=${() => (this.selected = null)}
+        @close=${() => this.#closeDrawer()}
         @filter-tag=${(/** @type {CustomEvent<string>} */ event) => {
           this.filters = { ...this.filters, tag: event.detail };
           this.selected = null;
+          this.#writeUrl("replace", "");
         }}
         @read=${(
           /** @type {CustomEvent<{record: BookRecord, entry: FormatEntry}>} */ event,
@@ -3017,6 +3171,7 @@ class CatalogApp extends LitElement {
           const { record, entry } = event.detail;
           this.selected = null;
           this.#openReader(record, entry);
+          this.#writeUrl("push", `#read/${record.uuid}`);
         }}
       ></book-drawer>
       <reader-dialog
@@ -3024,6 +3179,7 @@ class CatalogApp extends LitElement {
         @closed=${() => {
           this.readerOpen = false;
           this.#refreshProgress();
+          if (!this.#applyingUrl) this.#writeUrl("replace", "");
         }}
       ></reader-dialog>
     `;
@@ -3182,6 +3338,26 @@ class CatalogApp extends LitElement {
       justify-content: center;
       padding: 1rem max(1rem, env(safe-area-inset-right)) 2rem
         max(1rem, env(safe-area-inset-left));
+    }
+    .empty-state {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      align-items: center;
+      padding: 3rem 1rem;
+      text-align: center;
+      color: var(--muted);
+    }
+    .empty-state .retry {
+      min-block-size: 44px;
+      padding: 0 1.2rem;
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      background: transparent;
+      color: var(--accent);
+      font: inherit;
+      cursor: pointer;
     }
     .card {
       display: flex;

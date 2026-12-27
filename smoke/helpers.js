@@ -58,6 +58,34 @@ const uniqueInSearch = (format) =>
 export const epubHost = uniqueInSearch("EPUB")[0];
 /** Smallest PDF findable alone by its title. */
 export const smallestPdf = uniqueInSearch("PDF")[0];
+
+/**
+ * An author whose books span at least two series and at least two
+ * renderable formats — the conjunctive-facet fixture, first by name
+ * for determinism. The sets are the expected option lists for the
+ * series and format dropdowns once the author facet is active.
+ */
+export const conjunctiveAuthor = (() => {
+  /** @type {Map<string, {series: Set<string>, formats: Set<string>}>} */
+  const stats = new Map();
+  for (const record of records) {
+    for (const author of record.authors) {
+      if (!stats.has(author))
+        stats.set(author, { series: new Set(), formats: new Set() });
+      const entry = /** @type {{series: Set<string>, formats: Set<string>}} */ (
+        stats.get(author)
+      );
+      if (record.series) entry.series.add(record.series);
+      for (const format of record.formats)
+        if (format.renderable) entry.formats.add(format.format);
+    }
+  }
+  const name = [...stats.entries()]
+    .filter(([, s]) => s.series.size >= 2 && s.formats.size >= 2)
+    .map(([author]) => author)
+    .sort((a, b) => a.localeCompare(b))[0];
+  return { name, ...stats.get(name) };
+})();
 /** The biggest renderable book in the library (the abort target). */
 export const biggestRenderable = records
   .flatMap((record) =>

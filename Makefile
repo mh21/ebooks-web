@@ -1,7 +1,7 @@
 LIBRARY ?= /home/mh21/Documents/Ebooks
 DB_SOURCE ?= $(LIBRARY)/metadata.db
 
-.PHONY: setup test check lint fmt fmt-check smoke deploy check-library
+.PHONY: setup test coverage check lint fmt fmt-check smoke deploy check-library
 
 setup:
 	npm install
@@ -10,6 +10,9 @@ setup:
 
 test:
 	node --test
+
+coverage:
+	node --test --experimental-test-coverage
 
 check:
 	npx tsc -p jsconfig.json
