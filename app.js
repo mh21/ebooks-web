@@ -1160,7 +1160,14 @@ class ReaderDialog extends LitElement {
     this.searchResults = [];
     this.location = null;
     this.fallback = false;
-    this.zoomMode = "fit-width";
+    // Fixed layout opens at the breakpoint default: desktop renders
+    // two-up spreads, where fit-page shows the whole spread at once
+    // (fit-width would scale the spread's combined width into the
+    // container, halving each page); mobile portrait shows single
+    // pages, where fit-width fills the screen.
+    this.zoomMode = this.narrow
+      ? /** @type {ZoomMode} */ ("fit-width")
+      : /** @type {ZoomMode} */ ("fit-page");
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
       this.#file = await this.#fetchBook(bookUrl(record, entry), entry, token);
@@ -1335,6 +1342,10 @@ class ReaderDialog extends LitElement {
     this.fixed = true;
     this.state = "open";
     await this.updateComplete;
+    // The fallback element exists now; adopt the dialog's zoom so
+    // its first paint matches the pressed fit buttons (its own
+    // constructor default predates the breakpoint default).
+    this.#fallbackEl()?.setZoom(this.zoomMode);
     this.#showChrome();
     this.#acquireWakeLock();
   }
@@ -1404,12 +1415,6 @@ class ReaderDialog extends LitElement {
     const current = typeof this.zoomMode === "number" ? this.zoomMode : 1;
     const next = direction > 0 ? current * 1.25 : current / 1.25;
     this.#setZoom(Math.min(5, Math.max(0.25, Number(next.toFixed(3)))));
-  }
-
-  #zoomLabel() {
-    if (this.zoomMode === "fit-width") return "fit w";
-    if (this.zoomMode === "fit-page") return "fit p";
-    return `${Math.round(this.zoomMode * 100)}%`;
   }
 
   #onWheel = (/** @type {WheelEvent} */ event) => {
@@ -2105,14 +2110,18 @@ class ReaderDialog extends LitElement {
             this.fixed
               ? html`<button
                     class="control"
+                    aria-label="Fit width"
                     title="Fit width"
+                    aria-pressed=${this.zoomMode === "fit-width"}
                     @click=${() => this.#setZoom("fit-width")}
                   >
                     W
                   </button>
                   <button
                     class="control"
+                    aria-label="Fit page"
                     title="Fit page"
+                    aria-pressed=${this.zoomMode === "fit-page"}
                     @click=${() => this.#setZoom("fit-page")}
                   >
                     P
@@ -2120,14 +2129,15 @@ class ReaderDialog extends LitElement {
                   <button
                     class="control"
                     title="Zoom out (ctrl+scroll)"
+                    aria-label="Zoom out"
                     @click=${() => this.#bumpZoom(-1)}
                   >
                     −
                   </button>
-                  <span class="zoom-value">${this.#zoomLabel()}</span>
                   <button
                     class="control"
                     title="Zoom in (ctrl+scroll)"
+                    aria-label="Zoom in"
                     @click=${() => this.#bumpZoom(1)}
                   >
                     +
@@ -2436,12 +2446,6 @@ class ReaderDialog extends LitElement {
       flex: 1;
       min-height: 0;
     }
-    .zoom-value {
-      color: var(--muted);
-      min-inline-size: 3.5rem;
-      text-align: center;
-      font-size: 0.9rem;
-    }
     foliate-view {
       display: block;
       inline-size: 100%;
@@ -2674,6 +2678,13 @@ class ReaderDialog extends LitElement {
     .sheet .control:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
+    /* The active fit mode reads as a pressed toggle, not a text
+    label. */
+    .desktop-controls .control[aria-pressed="true"] {
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
     .toc {
       position: absolute;
       /* Starts below the top bar so the bar stays visible and
@@ -2786,8 +2797,7 @@ class ReaderDialog extends LitElement {
     }
     /* The more specific selectors keep the desktop hides winning
     against .toolbar button's flex display. */
-    .toolbar button.more-toggle,
-    .toolbar button.info-btn {
+    .toolbar button.more-toggle {
       display: none;
     }
     /* Mobile scrub bar: full-width drag-to-scrub progress. */
@@ -2874,8 +2884,7 @@ class ReaderDialog extends LitElement {
       .mobile-controls {
         display: contents;
       }
-      .toolbar button.more-toggle,
-      .toolbar button.info-btn {
+      .toolbar button.more-toggle {
         display: inline-flex;
       }
       .toolbar button.toc-btn,

@@ -54,18 +54,44 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
   await expect(
     page.locator("reader-dialog .desktop-controls button", { hasText: "A−" }),
   ).toHaveCount(0);
-  await page
+
+  // Desktop default: fit-page (the whole two-up spread at once),
+  // the P button pressed, the zoom-mode text label gone.
+  const fitWidthBtn = page
     .locator("reader-dialog .desktop-controls .control")
-    .filter({ hasText: "P" })
-    .click();
+    .filter({ hasText: "W" });
+  const fitPageBtn = page
+    .locator("reader-dialog .desktop-controls .control")
+    .filter({ hasText: "P" });
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-page");
+  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("reader-dialog .zoom-value")).toHaveCount(0);
+
+  // Toggling fit modes flips the pressed state.
+  await fitWidthBtn.click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "false");
+  await fitPageBtn.click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-page");
+  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
+
+  // A numeric zoom clears both pressed states.
   await page
     .locator("reader-dialog .desktop-controls .control")
     .filter({ hasText: "+" })
     .click();
   await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+  await expect(fitWidthBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(fitPageBtn).toHaveAttribute("aria-pressed", "false");
 
   // Page turns advance the footer.
   await page.keyboard.press("ArrowRight");
@@ -93,6 +119,39 @@ test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
         : null,
     )
     .toContain("invert");
+});
+
+test("a PDF on a mobile viewport opens fit-width", async ({ page }) => {
+  // Mobile portrait shows single pages; fit-width fills the screen.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+});
+
+test("the desktop reader's ℹ opens the detail sheet; Escape returns", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+
+  // The desktop toolbar carries ℹ; the sheet shows the open book.
+  const infoBtn = page.locator("reader-dialog .info-btn");
+  await expect(infoBtn).toBeVisible();
+  await infoBtn.click();
+  await expect(page.locator("reader-dialog .drawer")).toBeVisible();
+  await expect(page.locator("reader-dialog .drawer h2")).toHaveText(
+    smallestPdf.record.title,
+  );
+
+  // Escape closes just the sheet; the reader stays open behind it.
+  await page.keyboard.press("Escape");
+  await expect(page.locator("reader-dialog .drawer")).toHaveCount(0);
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
 });
 
 test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
