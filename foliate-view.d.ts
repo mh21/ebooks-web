@@ -80,8 +80,11 @@ interface FoliateView extends HTMLElement {
   book: FoliateBook;
   /** Open a book; strings and Blobs go through foliate's format detection. */
   open(book: File | Blob | string | object): Promise<void>;
-  /** Resolve a stored CFI exactly; starts at the beginning when absent. */
-  init(options?: {
+  /**
+   * Resolve a stored CFI exactly; starts at the beginning when absent.
+   * The options object is required at this pin (init destructures it).
+   */
+  init(options: {
     lastLocation?: string;
     showTextStart?: boolean;
   }): Promise<void>;

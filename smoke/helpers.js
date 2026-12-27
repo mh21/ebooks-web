@@ -1,0 +1,218 @@
+// Shared smoke-suite helpers: db-derived expectations, app-file
+// routing, and fixture routing.
+//
+// The tests read the LIVE library database (the same file the
+// python3 -m http.server serves) through sql.js + query.js in node,
+// so the expected values always match the served catalog. Nothing
+// is ever written into the library: the app's three files are
+// served from the working tree via Playwright route interception,
+// and the epub-test fixture replaces one book's bytes the same way.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test as base, expect } from "@playwright/test";
+import initSqlJs from "sql.js";
+import { bookUrl, buildRecords, normalizeSearch } from "../query.js";
+
+export const LIBRARY =
+  process.env.EBOOKS_LIBRARY ?? "/home/mh21/Documents/Ebooks";
+export const BASE = "http://localhost:8931";
+
+const SQL = await initSqlJs();
+export const records = buildRecords(
+  new SQL.Database(readFileSync(join(LIBRARY, "metadata.db"))),
+);
+
+/**
+ * @param {import("../query.js").BookRecord} record
+ * @param {string} format
+ */
+const withFormat = (record, format) => ({
+  record,
+  entry: record.formats.find((f) => f.format === format),
+});
+
+/**
+ * A book whose title matches itself alone in search, so a test can
+ * find it through the UI deterministically.
+ * @param {string} format
+ */
+const uniqueInSearch = (format) =>
+  records
+    .filter((record) => {
+      const entry = record.formats.find((f) => f.format === format);
+      if (!entry) return false;
+      const query = normalizeSearch(record.title);
+      return records.filter((r) => r.search_key.includes(query)).length === 1;
+    })
+    .sort((a, b) => {
+      const sizeA = a.formats.find((f) => f.format === format).size;
+      const sizeB = b.formats.find((f) => f.format === format).size;
+      return sizeA - sizeB;
+    })
+    .map((record) => withFormat(record, format));
+
+/** Smallest EPUB findable alone by its title (host for the fixture). */
+export const epubHost = uniqueInSearch("EPUB")[0];
+/** Smallest PDF findable alone by its title. */
+export const smallestPdf = uniqueInSearch("PDF")[0];
+/** The biggest renderable book in the library (the abort target). */
+export const biggestRenderable = records
+  .flatMap((record) =>
+    record.formats
+      .filter((entry) => entry.renderable)
+      .map((entry) => ({ record, entry })),
+  )
+  .sort((a, b) => b.entry.size - a.entry.size)[0];
+
+/**
+ * @param {{record: import("../query.js").BookRecord, entry: import("../query.js").FormatEntry}} target
+ * @returns {string}
+ */
+export const bookHref = ({ record, entry }) =>
+  new URL(bookUrl(record, entry), `${BASE}/`).href;
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+
+/**
+ * Serve the working tree's index.html/app.js/query.js at the library
+ * origin, so the tested page is exactly the code in this checkout.
+ * Predicates, not glob strings: the library's paths contain glob
+ * metacharacters (parentheses, ampersands, #).
+ * @param {import("@playwright/test").Page} page
+ */
+export async function routeAppFiles(page) {
+  const serve = (file, contentType) => (route) =>
+    route.fulfill({ contentType, body: readFileSync(join(root, file)) });
+  const files = /** @type {const} */ ([
+    ["index.html", "text/html"],
+    ["app.js", "text/javascript"],
+    ["query.js", "text/javascript"],
+  ]);
+  for (const [file, contentType] of files) {
+    const url = file === "index.html" ? `${BASE}/` : `${BASE}/${file}`;
+    await page.route(
+      (requestUrl) => requestUrl.href === url,
+      serve(file, contentType),
+    );
+  }
+}
+
+/**
+ * Serve the committed epub-test fixture in place of a real book.
+ * @param {import("@playwright/test").Page} page
+ * @param {{record: object, entry: object}} target
+ */
+export async function routeFixture(page, target) {
+  const href = bookHref(target);
+  const body = readFileSync(
+    fileURLToPath(new URL("./fixtures/epub-test.epub", import.meta.url)),
+  );
+  await page.route(
+    (requestUrl) => requestUrl.href === href,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/epub+zip",
+        body,
+      }),
+  );
+}
+
+/** The number of cards the search box should show for a query. */
+export const searchCount = (query) => {
+  const normalized = normalizeSearch(query);
+  return records.filter((r) => r.search_key.includes(normalized)).length;
+};
+
+/**
+ * Read a stored progress entry from the page's localStorage.
+ * @param {import("@playwright/test").Page} page
+ * @param {string} uuid
+ */
+export async function progressEntry(page, uuid) {
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  }, `ebooks-web:progress:${uuid}`);
+}
+
+/**
+ * The reader-dialog element handle from inside catalog-app's shadow
+ * root, with the private state the tests need.
+ * @param {import("@playwright/test").Page} page
+ */
+export function readerState(page) {
+  return page.evaluate(() => {
+    const dialog =
+      document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog") ?? null;
+    if (!dialog) return null;
+    return {
+      state: dialog.state,
+      fixed: dialog.fixed,
+      fallback: dialog.fallback,
+      chromeVisible: dialog.chromeVisible,
+      coarse: dialog.coarse,
+      download: dialog.download,
+      location: dialog.location
+        ? {
+            cfi: dialog.location.cfi,
+            fraction: dialog.location.fraction,
+            section: dialog.location.section,
+          }
+        : null,
+      zoomMode: dialog.zoomMode,
+      tocSize: dialog.shadowRoot.querySelectorAll(".toc li").length,
+      searchGroups: dialog.searchResults.length,
+      searchHits: dialog.searchResults.reduce(
+        (n, g) => n + g.subitems.length,
+        0,
+      ),
+    };
+  });
+}
+
+/**
+ * Open a book through the catalog UI: search by title, open the
+ * drawer, click the Read button for the given format (the drawer
+ * lists one button per format; without a format the preference
+ * order's first Read button is used).
+ * @param {import("@playwright/test").Page} page
+ * @param {import("../query.js").BookRecord} record
+ * @param {string} [format]
+ */
+export async function openThroughUi(page, record, format) {
+  await page.fill("input.search", record.title);
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  const label = format ? `Read ${format}` : "Read";
+  await page
+    .locator(".drawer .formats button")
+    .filter({ hasText: label })
+    .first()
+    .click();
+}
+
+/** Wait for the reader dialog to reach its open state. */
+export async function waitForReaderOpen(page) {
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+}
+
+// An auto fixture, not a beforeEach hook: module-scope hooks attach
+// only to the first file that imports the module, so later spec
+// files would silently skip them. Auto fixtures run per test for
+// every test created from this object, regardless of import order.
+export const test = base.extend({
+  appFiles: [
+    async ({ page }, use) => {
+      await routeAppFiles(page);
+      await use();
+    },
+    { auto: true },
+  ],
+});
+export { expect };

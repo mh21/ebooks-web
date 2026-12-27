@@ -13,6 +13,12 @@ export default [
     files: ["tests/**/*.js"],
     languageOptions: { globals: globals.node },
   },
+  // Smoke specs run in node but embed browser code inside
+  // page.evaluate callbacks.
+  {
+    files: ["smoke/**/*.js", "playwright.config.js"],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
   // Prettier owns formatting; TypeScript (make check) owns types,
   // so no eslint jsdoc plugin rules here.
   prettier,

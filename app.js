@@ -1037,11 +1037,24 @@ class ReaderDialog extends LitElement {
         this.#target
       ).record;
       const stored = readProgress(record.uuid);
-      // CFI-exact resume; a stale CFI resets the book to unread.
-      const cfi =
-        stored?.cfi && view.resolveNavigation(stored.cfi) ? stored.cfi : null;
-      if (stored && !cfi) removeProgress(record.uuid);
-      await view.init(cfi ? { lastLocation: cfi } : {});
+      // CFI-exact resume. A stored CFI that no longer resolves, or
+      // one that resolves to a target the renderer silently drops
+      // (paginator.goTo no-ops on unrenderable indices), leaves
+      // lastLocation unset — that is the stale signal: reset to
+      // unread and start fresh.
+      let resumed = false;
+      if (stored?.cfi) {
+        try {
+          await view.init({ lastLocation: stored.cfi });
+          resumed = view.lastLocation != null;
+        } catch {
+          resumed = false;
+        }
+      }
+      if (!resumed) {
+        if (stored) removeProgress(record.uuid);
+        await view.init({});
+      }
     } catch (error) {
       this.#teardownViewOnly();
       throw error;
@@ -1051,7 +1064,14 @@ class ReaderDialog extends LitElement {
   }
 
   #teardownViewOnly() {
-    this.#view?.close();
+    // view.close() can itself throw when the renderer never finished
+    // its first render (foliate's paginator destroy() assumes a
+    // rendered view); never let it mask the original error.
+    try {
+      this.#view?.close();
+    } catch (error) {
+      console.error("ebooks-web: closing a failed view", error);
+    }
     this.#view?.remove();
     this.#view = null;
   }

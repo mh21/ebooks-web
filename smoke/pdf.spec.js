@@ -1,0 +1,91 @@
+// PDF-path smoke tests: the foliate adapter renders the smallest
+// real PDF with app-wired zoom and the app-rendered page footer, and
+// the pdf.js fallback pager renders real pages standalone.
+
+import {
+  bookHref,
+  expect,
+  openThroughUi,
+  readerState,
+  smallestPdf,
+  test,
+} from "./helpers.js";
+
+test("a PDF opens through the foliate adapter with zoom and page footer", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  // state flips to "open" before view.open finishes; wait for the
+  // fixed-layout book to actually load.
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  await expect
+    .poll(async () => (await readerState(page))?.fallback)
+    .toBe(false);
+
+  // The footer is the app-rendered Page N of M from relocate.
+  const position = page.locator("reader-dialog .position");
+  await expect(position).toHaveText(/Page 1 of \d+/);
+
+  // Typography controls are hidden for fixed layout; zoom controls
+  // are wired through the fixed-layout renderer's zoom attribute.
+  await expect(
+    page.locator("reader-dialog .desktop-controls button", { hasText: "A−" }),
+  ).toHaveCount(0);
+  await page
+    .locator("reader-dialog .desktop-controls .control")
+    .filter({ hasText: "P" })
+    .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-page");
+  await page
+    .locator("reader-dialog .desktop-controls .control")
+    .filter({ hasText: "+" })
+    .click();
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+
+  // Page turns advance the footer.
+  await page.keyboard.press("ArrowRight");
+  await expect(position).toHaveText(/Page 2 of \d+/);
+});
+
+test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".card").first()).toBeVisible();
+  // Mount the fallback component directly with the smallest real
+  // PDF: it must load the vendored pdf.js, paint a canvas, and page.
+  const result = await page.evaluate(async (href) => {
+    const response = await fetch(href);
+    const file = new File([await response.blob()], "book.pdf");
+    const el = document.createElement("pdf-fallback");
+    el.file = file;
+    document.body.append(el);
+    const waitFor = async (predicate, timeout = 20000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeout) {
+        if (predicate()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return false;
+    };
+    const indicator = () =>
+      el.shadowRoot?.querySelector(".page-indicator")?.textContent ?? "";
+    const loaded = await waitFor(() => /of \d+/.test(indicator()) && !el.error);
+    const first = indicator();
+    el.next?.();
+    await waitFor(() => indicator() !== first);
+    const second = indicator();
+    el.setZoom?.("fit-page");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const canvas = el.shadowRoot?.querySelector("canvas");
+    const painted = !!canvas && canvas.width > 0 && canvas.height > 0;
+    el.remove();
+    return { loaded, first, second, painted, error: el.error };
+  }, bookHref(smallestPdf));
+  expect(result.error).toBeNull();
+  expect(result.loaded).toBe(true);
+  expect(result.painted).toBe(true);
+  expect(result.first).toMatch(/Page 1 of \d+/);
+  expect(result.second).toMatch(/Page 2 of \d+/);
+});

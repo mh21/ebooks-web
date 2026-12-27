@@ -5,6 +5,7 @@ DB_SOURCE ?= /home/mh21/Documents/Ebooks/metadata.db
 setup:
 	npm install
 	cp "$(DB_SOURCE)" tests/metadata.db
+	npx playwright install chromium
 
 test:
 	node --test
@@ -22,7 +23,7 @@ fmt-check:
 	npx prettier --check .
 
 smoke:
-	@echo "smoke: the Playwright suite arrives with the app wave" >&2; exit 1
+	npx playwright test
 
 deploy:
 	@echo "deploy: gated behind the pre-deploy review panel (plan step 11)" >&2; exit 1
