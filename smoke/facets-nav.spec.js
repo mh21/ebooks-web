@@ -418,3 +418,94 @@ test("series links carry the bare name; the index renders beside them", async ({
     page.locator("reader-dialog .drawer .meta .series-index"),
   ).toHaveText(`#${seriesBook.series_index}`);
 });
+
+test("metadata links navigate to a fresh context; dropdowns narrow", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  await page.goto("/");
+  await gridReady(page);
+  const seriesName = multiSeries[0];
+  const seriesBook = multiSeries[1][0];
+  const tag = seriesBook.tags[0];
+  test.skip(!tag, "series book has no tag");
+
+  // A searched + series-filtered state.
+  await page.fill("input.search", seriesBook.title);
+  await page.waitForTimeout(400);
+  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await page.waitForTimeout(300);
+  expect(url(page).searchParams.get("series")).toBe(seriesName);
+  expect(url(page).searchParams.get("q")).toBe(seriesBook.title);
+
+  // Open the drawer and click a tag link: the arrival is the tag's
+  // own shelf — no series facet, no search, title sort.
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await page.locator(`.drawer .tags a[href*="tag="]`).first().click();
+  const tagBooks = records.filter((r) => r.tags.includes(tag));
+  await expect(page.locator(".card")).toHaveCount(tagBooks.length);
+  const params = url(page).searchParams;
+  expect(params.get("tag")).toBe(tag);
+  expect(params.get("series")).toBeNull();
+  expect(params.get("q")).toBeNull();
+  expect(params.get("sort")).toBe("title");
+  expect(await page.locator("input.search").inputValue()).toBe("");
+  await expect(page.locator("select.sort")).toHaveValue("title");
+
+  // Back restores the searched + series-filtered context — and
+  // reopens the book's drawer (the #book hash). Close it before
+  // driving the catalog again.
+  await page.goBack();
+  await gridReady(page);
+  const backParams = url(page).searchParams;
+  expect(backParams.get("series")).toBe(seriesName);
+  expect(backParams.get("q")).toBe(seriesBook.title);
+  await expect(page.locator(".drawer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drawer")).toHaveCount(0);
+
+  // From the restored series context, a second tag-link click goes
+  // to the tag's own shelf again (the series facet stays in the
+  // history, not the arrival).
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await page.locator(`.drawer .tags a[href*="tag="]`).first().click();
+  await expect(page.locator(".card")).toHaveCount(tagBooks.length);
+  expect(url(page).searchParams.get("tag")).toBe(tag);
+  expect(url(page).searchParams.get("series")).toBeNull();
+
+  // From the fresh tag shelf, an author link on a tile goes to the
+  // author's own shelf.
+  const taggedAuthor = tagBooks[0].authors[0];
+  await page
+    .locator(".card .authors a")
+    .filter({ hasText: taggedAuthor })
+    .first()
+    .click();
+  const authorBooks = records.filter((r) => r.authors.includes(taggedAuthor));
+  await expect(page.locator(".card")).toHaveCount(authorBooks.length);
+  const authorParams = url(page).searchParams;
+  expect(authorParams.get("author")).toBe(taggedAuthor);
+  expect(authorParams.get("tag")).toBeNull();
+  expect(authorParams.get("sort")).toBe("title");
+
+  // A dropdown selection on top of an existing facet still narrows
+  // conjunctively (links are "go to", dropdowns are "narrow").
+  const authorSeries = records.find(
+    (r) => r.authors.includes(taggedAuthor) && r.series != null,
+  );
+  if (authorSeries) {
+    await page.locator("select.facet").nth(1).selectOption(authorSeries.series);
+    await page.waitForTimeout(300);
+    const conjunctive = records.filter(
+      (r) =>
+        r.authors.includes(taggedAuthor) && r.series === authorSeries.series,
+    );
+    await expect(page.locator(".card")).toHaveCount(conjunctive.length);
+    expect(url(page).searchParams.get("author")).toBe(taggedAuthor);
+    expect(url(page).searchParams.get("series")).toBe(authorSeries.series);
+  }
+});

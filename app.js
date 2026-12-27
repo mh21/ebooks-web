@@ -3432,6 +3432,16 @@ class CatalogApp extends LitElement {
    * @param {string} facet
    * @param {string} value
    */
+  /**
+   * A metadata link (tile, drawer, reader ℹ sheet) is a "go to"
+   * navigation, not a conjunctive narrowing: it lands on the
+   * clicked facet's own shelf — the clicked facet set, every other
+   * facet and the search cleared, the contextual sort re-derived —
+   * and pushes so back returns to the context left behind.
+   * Dropdown selections keep the conjunctive narrowing.
+   * @param {string} facet
+   * @param {string} value
+   */
   #applyFacet(facet, value) {
     this.#applyingUrl = true;
     try {
@@ -3440,7 +3450,19 @@ class CatalogApp extends LitElement {
         if (dialog instanceof ReaderDialog) dialog.close();
       }
       this.selected = null;
-      this.filters = { ...this.filters, [facet]: value };
+      this.search = "";
+      const input = /** @type {HTMLInputElement | null} */ (
+        this.renderRoot.querySelector("input.search")
+      );
+      if (input) input.value = "";
+      this.filters = {
+        author: "",
+        series: "",
+        tag: "",
+        format: "",
+        lang: "",
+        [facet]: value,
+      };
       if (!this.sortExplicit) this.sort = this.#contextualSort();
     } finally {
       this.#applyingUrl = false;
