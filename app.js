@@ -27,6 +27,8 @@ const FOLIATE_BASE =
 export const FOLIATE_URL = `${FOLIATE_BASE}view.js`;
 /** Vendored pdf.js inside the foliate-js pin; adapter and fallback share it. */
 export const PDFJS_DIR = `${FOLIATE_BASE}vendor/pdfjs/`;
+export const PDFJS_URL = `${PDFJS_DIR}pdf.mjs`;
+export const PDFJS_WORKER_URL = `${PDFJS_DIR}pdf.worker.mjs`;
 
 const THEME_KEY = "ebooks-web:theme";
 const PROGRESS_PREFIX = "ebooks-web:progress:";
@@ -581,6 +583,224 @@ function fmtRating(rating) {
 /** Structural subset of WakeLockSentinel the dialog uses. */
 /** @typedef {{released: boolean, release: () => Promise<void>}} WakeLockLike */
 
+/** One page position from the fallback pager. */
+/** @typedef {"fit-width" | "fit-page" | number} ZoomMode */
+
+/**
+ * The pdf.js fallback pager for PDFs the foliate adapter cannot
+ * render. Uses the same vendored pdf.js as the adapter (no second
+ * pdfjs-dist pin) and lives in the same dialog.
+ */
+class PdfFallback extends LitElement {
+  static properties = {
+    page: { state: true },
+    pageCount: { state: true },
+    error: { state: true },
+    rendering: { state: true },
+  };
+
+  constructor() {
+    super();
+    this.file = /** @type {File | null} */ (null);
+    this.page = 1;
+    this.pageCount = 0;
+    this.error = /** @type {string | null} */ (null);
+    this.rendering = false;
+    this.#doc = null;
+    this.#zoom = /** @type {ZoomMode} */ ("fit-width");
+    this.#renderToken = 0;
+  }
+
+  #doc =
+    /** @type {{numPages: number, getPage: (n: number) => Promise<any>} | null} */ (
+      null
+    );
+  #zoom;
+  #renderToken;
+
+  async connectedCallback() {
+    super.connectedCallback();
+    this.#load().catch((error) => this.#fail(error));
+  }
+
+  /**
+   * @param {ZoomMode} mode
+   */
+  setZoom(mode) {
+    this.#zoom = mode;
+    this.#render();
+  }
+
+  next() {
+    if (this.page < this.pageCount) {
+      this.page += 1;
+      this.#render();
+    }
+  }
+
+  prev() {
+    if (this.page > 1) {
+      this.page -= 1;
+      this.#render();
+    }
+  }
+
+  async #load() {
+    const { getDocument, GlobalWorkerOptions } = await import(PDFJS_URL);
+    GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+    const doc = await getDocument({
+      data: await /** @type {File} */ (this.file).arrayBuffer(),
+      cMapUrl: `${PDFJS_DIR}cmaps/`,
+      standardFontDataUrl: `${PDFJS_DIR}standard_fonts/`,
+      isEvalSupported: false,
+    }).promise;
+    this.#doc = doc;
+    this.pageCount = doc.numPages;
+    await this.#render();
+  }
+
+  /**
+   * @param {unknown} error
+   */
+  #fail(error) {
+    this.error = error instanceof Error ? error.message : String(error);
+    this.dispatchEvent(
+      new CustomEvent("fallback-error", { detail: this.error, bubbles: true }),
+    );
+  }
+
+  async #render() {
+    const doc = this.#doc;
+    if (!doc || !this.file) return;
+    const token = ++this.#renderToken;
+    try {
+      const pdfPage = await doc.getPage(this.page);
+      if (token !== this.#renderToken) return;
+      const wrap = this.renderRoot.querySelector(".canvas-wrap");
+      const base = pdfPage.getViewport({ scale: 1 });
+      const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
+      const cssHeight = Math.max(wrap?.clientHeight ?? 0, 1);
+      const zoom =
+        this.#zoom === "fit-width"
+          ? cssWidth / base.width
+          : this.#zoom === "fit-page"
+            ? Math.min(cssWidth / base.width, cssHeight / base.height)
+            : this.#zoom;
+      const ratio = window.devicePixelRatio || 1;
+      const viewport = pdfPage.getViewport({ scale: zoom * ratio });
+      const canvas = /** @type {HTMLCanvasElement} */ (
+        this.renderRoot.querySelector("canvas")
+      );
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.style.width = `${viewport.width / ratio}px`;
+      canvas.style.height = `${viewport.height / ratio}px`;
+      this.rendering = true;
+      await pdfPage.render({
+        canvasContext: /** @type {CanvasRenderingContext2D} */ (
+          canvas.getContext("2d")
+        ),
+        viewport,
+      }).promise;
+      if (token === this.#renderToken) this.rendering = false;
+    } catch (error) {
+      if (token === this.#renderToken) this.#fail(error);
+    }
+  }
+
+  render() {
+    if (this.error) {
+      return html`<div class="fallback-error" role="alert">${this.error}</div>`;
+    }
+    return html`
+      <div class="canvas-wrap">
+        <canvas></canvas>
+      </div>
+      <div class="pager">
+        <button
+          class="icon"
+          aria-label="Previous page"
+          ?disabled=${this.page <= 1}
+          @click=${() => this.prev()}
+        >
+          ◀
+        </button>
+        <span class="page-indicator">
+          Page ${this.page} of ${this.pageCount || "?"}
+        </span>
+        <button
+          class="icon"
+          aria-label="Next page"
+          ?disabled=${this.page >= this.pageCount}
+          @click=${() => this.next()}
+        >
+          ▶
+        </button>
+      </div>
+    `;
+  }
+
+  static styles = css`
+    :host {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg);
+    }
+    .canvas-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      display: grid;
+      place-items: center;
+      padding: 1rem;
+    }
+    canvas {
+      box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
+    }
+    .pager {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: center;
+      padding: 0.4rem max(0.75rem, env(safe-area-inset-right)) 0.4rem
+        max(0.75rem, env(safe-area-inset-left));
+      padding-block-end: max(0.4rem, env(safe-area-inset-bottom));
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .pager button {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    .pager button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    .page-indicator {
+      color: var(--muted);
+      min-inline-size: 8rem;
+      text-align: center;
+    }
+    .fallback-error {
+      flex: 1;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      padding: 2rem;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+  `;
+}
+
 /**
  * The full-viewport reader dialog: the app-side book fetch with byte
  * progress and abort, the <foliate-view> embed, auto-hiding chrome,
@@ -608,6 +828,8 @@ class ReaderDialog extends LitElement {
     narrow: { state: true },
     coarse: { state: true },
     dark: { state: true },
+    fallback: { state: true },
+    zoomMode: { state: true },
   };
 
   constructor() {
@@ -637,6 +859,8 @@ class ReaderDialog extends LitElement {
     this.narrow = false;
     this.coarse = false;
     this.dark = resolvedTheme() === "dark";
+    this.fallback = false;
+    this.zoomMode = /** @type {ZoomMode} */ ("fit-width");
 
     this.#view = null;
     this.#controller = null;
@@ -709,6 +933,8 @@ class ReaderDialog extends LitElement {
     this.searchOpen = false;
     this.searchResults = [];
     this.location = null;
+    this.fallback = false;
+    this.zoomMode = "fit-width";
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
       this.#file = await this.#fetchBook(bookUrl(record, entry), entry);
@@ -716,6 +942,15 @@ class ReaderDialog extends LitElement {
       await this.#openView();
     } catch (error) {
       if (this.#isAbort(error)) return;
+      // PDFs get a second chance on the vendored pdf.js pager.
+      if (entry.format === "PDF" && this.#file) {
+        try {
+          await this.#startFallback();
+          return;
+        } catch {
+          // Falls through to the error state below with the first error.
+        }
+      }
       this.error = error instanceof Error ? error.message : String(error);
       this.state = "error";
     }
@@ -738,6 +973,7 @@ class ReaderDialog extends LitElement {
     this.#target = null;
     this.#toc = [];
     this.state = "closed";
+    this.fallback = false;
     clearTimeout(this.#hideTimer);
     this.dispatchEvent(new CustomEvent("closed", { bubbles: true }));
   }
@@ -796,6 +1032,7 @@ class ReaderDialog extends LitElement {
       this.#toc = view.book.toc ?? [];
       this.#applyLayout();
       this.#applyStyles();
+      if (this.fixed) this.#setZoom(this.zoomMode);
       const record = /** @type {{record: BookRecord, entry: FormatEntry}} */ (
         this.#target
       ).record;
@@ -818,6 +1055,106 @@ class ReaderDialog extends LitElement {
     this.#view?.remove();
     this.#view = null;
   }
+
+  /**
+   * Swap the foliate stage for the plain pdf.js pager, without leaving
+   * the dialog.
+   * @returns {Promise<void>}
+   */
+  async #startFallback() {
+    this.#teardownViewOnly();
+    this.fallback = true;
+    this.fixed = true;
+    this.state = "open";
+    await this.updateComplete;
+    this.#showChrome();
+    this.#acquireWakeLock();
+  }
+
+  /**
+   * A navigation that fails mid-book on a PDF is a render error — the
+   * same trigger the fallback exists for. Other formats just log.
+   * @param {Promise<unknown>} promise
+   */
+  #nav(promise) {
+    promise.catch((error) => this.#maybeFallback(error));
+  }
+
+  /**
+   * @param {unknown} error
+   */
+  #maybeFallback(error) {
+    if (this.state !== "open" || this.fallback) return;
+    if (this.#target?.entry.format === "PDF") {
+      console.error("ebooks-web: foliate render failed, trying pdf.js", error);
+      this.#startFallback().catch(() => {});
+    } else {
+      console.error("ebooks-web: navigation failed", error);
+    }
+  }
+
+  #pageBack() {
+    if (this.fallback) {
+      this.#fallbackEl()?.prev();
+      return;
+    }
+    this.#nav(this.#view?.goLeft() ?? Promise.resolve());
+  }
+
+  #pageForward() {
+    if (this.fallback) {
+      this.#fallbackEl()?.next();
+      return;
+    }
+    this.#nav(this.#view?.goRight() ?? Promise.resolve());
+  }
+
+  /**
+   * @returns {PdfFallback | null}
+   */
+  #fallbackEl() {
+    const el = this.renderRoot.querySelector("pdf-fallback");
+    return el instanceof PdfFallback ? el : null;
+  }
+
+  /**
+   * @param {ZoomMode} mode
+   */
+  #setZoom(mode) {
+    this.zoomMode = mode;
+    if (this.fallback) {
+      this.#fallbackEl()?.setZoom(mode);
+      return;
+    }
+    this.#view?.renderer.setAttribute("zoom", String(mode));
+  }
+
+  /**
+   * @param {number} direction 1 zooms in, -1 zooms out.
+   */
+  #bumpZoom(direction) {
+    const current = typeof this.zoomMode === "number" ? this.zoomMode : 1;
+    const next = direction > 0 ? current * 1.25 : current / 1.25;
+    this.#setZoom(Math.min(5, Math.max(0.25, Number(next.toFixed(3)))));
+  }
+
+  #zoomLabel() {
+    if (this.zoomMode === "fit-width") return "fit w";
+    if (this.zoomMode === "fit-page") return "fit p";
+    return `${Math.round(this.zoomMode * 100)}%`;
+  }
+
+  #onWheel = (/** @type {WheelEvent} */ event) => {
+    if (!this.fixed || !event.ctrlKey || this.state !== "open") return;
+    event.preventDefault();
+    this.#bumpZoom(event.deltaY < 0 ? 1 : -1);
+  };
+
+  #onFallbackError = (/** @type {CustomEvent<string>} */ event) => {
+    this.error = event.detail;
+    this.fallback = false;
+    this.state = "error";
+  };
 
   /** Paginator attributes per breakpoint; fixed layout ignores these. */
   #applyLayout() {
@@ -851,6 +1188,7 @@ class ReaderDialog extends LitElement {
     // Events inside the blob iframe do not reach the parent document.
     doc.addEventListener("mousemove", this.#wakeChrome);
     doc.addEventListener("keydown", this.#handleKey);
+    doc.addEventListener("wheel", this.#onWheel, { passive: false });
   };
 
   /**
@@ -901,14 +1239,14 @@ class ReaderDialog extends LitElement {
       case "ArrowRight":
         if (this.state === "open" && !this.searchOpen) {
           event.preventDefault();
-          this.#view?.goRight();
+          this.#pageForward();
           this.#armHide();
         }
         return;
       case "ArrowLeft":
         if (this.state === "open" && !this.searchOpen) {
           event.preventDefault();
-          this.#view?.goLeft();
+          this.#pageBack();
           this.#armHide();
         }
         return;
@@ -1081,9 +1419,7 @@ class ReaderDialog extends LitElement {
    * @param {string} target
    */
   #goTo(target) {
-    this.#view
-      ?.goTo(target)
-      .catch((error) => console.error("ebooks-web: navigation failed", error));
+    if (this.#view) this.#nav(this.#view.goTo(target));
     this.tocOpen = false;
     this.#armHide();
   }
@@ -1092,9 +1428,7 @@ class ReaderDialog extends LitElement {
    * @param {string} target
    */
   #goToResult(target) {
-    this.#view
-      ?.goTo(target)
-      .catch((error) => console.error("ebooks-web: navigation failed", error));
+    if (this.#view) this.#nav(this.#view.goTo(target));
     this.#armHide();
   }
 
@@ -1102,7 +1436,8 @@ class ReaderDialog extends LitElement {
     const value = parseFloat(
       /** @type {HTMLInputElement} */ (event.target).value,
     );
-    if (Number.isFinite(value)) this.#view?.goToFraction(value).catch(() => {});
+    if (Number.isFinite(value) && this.#view)
+      this.#nav(this.#view.goToFraction(value));
   };
 
   /**
@@ -1147,8 +1482,19 @@ class ReaderDialog extends LitElement {
     if (this.state === "closed") return nothing;
     const record = this.#target?.record ?? null;
     return html`
-      <div class="backdrop">
-        <div class="stage" @mousemove=${this.#wakeChrome}></div>
+      <div
+        class="backdrop"
+        @mousemove=${this.#wakeChrome}
+        @wheel=${this.#onWheel}
+      >
+        ${
+          this.fallback && this.#file
+            ? html`<pdf-fallback
+                .file=${this.#file}
+                @fallback-error=${this.#onFallbackError}
+              ></pdf-fallback>`
+            : html`<div class="stage"></div>`
+        }
         ${this.state === "loading" ? this.#loadingTpl(record) : nothing}
         ${this.state === "error" ? this.#errorTpl(record) : nothing}
         ${this.state === "open" && record ? this.#openTpl(record) : nothing}
@@ -1227,7 +1573,7 @@ class ReaderDialog extends LitElement {
                 data-tapzone="left"
                 data-active
                 @click=${() => {
-                  this.#view?.goLeft();
+                  this.#pageBack();
                   this.#armHide();
                 }}
               ></div>
@@ -1236,7 +1582,7 @@ class ReaderDialog extends LitElement {
                 data-tapzone="right"
                 data-active
                 @click=${() => {
-                  this.#view?.goRight();
+                  this.#pageForward();
                   this.#armHide();
                 }}
               ></div>
@@ -1260,32 +1606,64 @@ class ReaderDialog extends LitElement {
         >
           ✕
         </button>
-        <button
-          class="icon"
-          aria-label="Table of contents"
-          title="Contents"
-          @click=${() => {
-            this.tocOpen = !this.tocOpen;
-            if (this.tocOpen) this.searchOpen = false;
-            this.#armHide();
-          }}
-        >
-          ☰
-        </button>
-        <button
-          class="icon"
-          aria-label="Search in book"
-          title="Search (/)"
-          @click=${() =>
-            this.searchOpen ? this.#closeSearch() : this.#openSearch()}
-        >
-          ⌕
-        </button>
+        ${
+          this.fallback
+            ? nothing
+            : html`<button
+                  class="icon"
+                  aria-label="Table of contents"
+                  title="Contents"
+                  @click=${() => {
+                    this.tocOpen = !this.tocOpen;
+                    if (this.tocOpen) this.searchOpen = false;
+                    this.#armHide();
+                  }}
+                >
+                  ☰
+                </button>
+                <button
+                  class="icon"
+                  aria-label="Search in book"
+                  title="Search (/)"
+                  @click=${() =>
+                    this.searchOpen ? this.#closeSearch() : this.#openSearch()}
+                >
+                  ⌕
+                </button>`
+        }
         <span class="grow title" title=${record.title}>${record.title}</span>
         <span class="desktop-controls">
           ${
             this.fixed
-              ? nothing
+              ? html`<button
+                    class="control"
+                    title="Fit width"
+                    @click=${() => this.#setZoom("fit-width")}
+                  >
+                    W
+                  </button>
+                  <button
+                    class="control"
+                    title="Fit page"
+                    @click=${() => this.#setZoom("fit-page")}
+                  >
+                    P
+                  </button>
+                  <button
+                    class="control"
+                    title="Zoom out (ctrl+scroll)"
+                    @click=${() => this.#bumpZoom(-1)}
+                  >
+                    −
+                  </button>
+                  <span class="zoom-value">${this.#zoomLabel()}</span>
+                  <button
+                    class="control"
+                    title="Zoom in (ctrl+scroll)"
+                    @click=${() => this.#bumpZoom(1)}
+                  >
+                    +
+                  </button>`
               : html`<button
                     class="control"
                     title="Flow"
@@ -1349,13 +1727,31 @@ class ReaderDialog extends LitElement {
         </button>
       </header>
       <div class="sheet">
-        <button class="control" @click=${() => this.#cycleFlow()}>
-          Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
-        </button>
         ${
           this.fixed
-            ? nothing
-            : html`<button class="control" @click=${() => this.#cycleColumns()}>
+            ? html`<button
+                  class="control"
+                  @click=${() => this.#setZoom("fit-width")}
+                >
+                  Fit width
+                </button>
+                <button
+                  class="control"
+                  @click=${() => this.#setZoom("fit-page")}
+                >
+                  Fit page
+                </button>
+                <button class="control" @click=${() => this.#bumpZoom(-1)}>
+                  −
+                </button>
+                <span class="zoom-value">${this.#zoomLabel()}</span>
+                <button class="control" @click=${() => this.#bumpZoom(1)}>
+                  +
+                </button>`
+            : html`<button class="control" @click=${() => this.#cycleFlow()}>
+                  Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
+                </button>
+                <button class="control" @click=${() => this.#cycleColumns()}>
                   Cols: ${this.columns}
                 </button>
                 <button class="control" @click=${() => this.#bumpFont(-10)}>
@@ -1427,44 +1823,48 @@ class ReaderDialog extends LitElement {
           )}
         </div>
       </div>
-      <footer
-        class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
-        @mousemove=${this.#wakeChrome}
-      >
-        <button
-          class="icon"
-          aria-label="Previous page"
-          @click=${() => {
-            this.#view?.goLeft();
-            this.#armHide();
-          }}
-        >
-          ◀
-        </button>
-        <input
-          class="scrubber"
-          type="range"
-          min="0"
-          max="1"
-          step="0.001"
-          .value=${String(fraction)}
-          aria-label="Position in book"
-          @change=${this.#onScrub}
-        />
-        <span class="position">
-          ${chapter ? `${chapter} · ` : ""}${position}
-        </span>
-        <button
-          class="icon"
-          aria-label="Next page"
-          @click=${() => {
-            this.#view?.goRight();
-            this.#armHide();
-          }}
-        >
-          ▶
-        </button>
-      </footer>
+      ${
+        this.fallback
+          ? nothing
+          : html`<footer
+              class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
+              @mousemove=${this.#wakeChrome}
+            >
+              <button
+                class="icon"
+                aria-label="Previous page"
+                @click=${() => {
+                  this.#pageBack();
+                  this.#armHide();
+                }}
+              >
+                ◀
+              </button>
+              <input
+                class="scrubber"
+                type="range"
+                min="0"
+                max="1"
+                step="0.001"
+                .value=${String(fraction)}
+                aria-label="Position in book"
+                @change=${this.#onScrub}
+              />
+              <span class="position">
+                ${chapter ? `${chapter} · ` : ""}${position}
+              </span>
+              <button
+                class="icon"
+                aria-label="Next page"
+                @click=${() => {
+                  this.#pageForward();
+                  this.#armHide();
+                }}
+              >
+                ▶
+              </button>
+            </footer>`
+      }
     `;
   }
 
@@ -1487,6 +1887,16 @@ class ReaderDialog extends LitElement {
       flex: 1;
       position: relative;
       min-height: 0;
+    }
+    pdf-fallback {
+      flex: 1;
+      min-height: 0;
+    }
+    .zoom-value {
+      color: var(--muted);
+      min-inline-size: 3.5rem;
+      text-align: center;
+      font-size: 0.9rem;
     }
     foliate-view {
       display: block;
@@ -2432,5 +2842,6 @@ class CatalogApp extends LitElement {
 }
 
 customElements.define("book-drawer", BookDrawer);
+customElements.define("pdf-fallback", PdfFallback);
 customElements.define("reader-dialog", ReaderDialog);
 customElements.define("catalog-app", CatalogApp);
