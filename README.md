@@ -1,5 +1,20 @@
 # ebooks-web
 
+[![CI](https://github.com/mh21/ebooks-web/actions/workflows/ci.yml/badge.svg)](https://github.com/mh21/ebooks-web/actions/workflows/ci.yml)
+
+**[Try the live demo →](https://mh21.github.io/ebooks-web/)**
+
+|                                                                                                   |                                                                                               |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| ![Desktop browsing: continue-reading strip and cover grid](docs/screenshots/desktop-browsing.png) | ![Desktop reading: toolbar and in-book search](docs/screenshots/desktop-reading.png)          |
+| ![Mobile browsing: the book detail sheet](docs/screenshots/mobile-browsing.png)                   | ![Mobile reading: artwork stays true-color in dark mode](docs/screenshots/mobile-reading.png) |
+
+_Top row, desktop: the continue-reading strip with progress bars
+over the date-added grid; the reader with its auto-hiding toolbar
+and live in-book search. Bottom row, mobile: the book detail
+sheet with formats and metadata; dark-mode reading where text
+inverts and artwork keeps its true colors._
+
 A static, build-free web catalog for a Calibre library with an
 embedded in-browser reader. The deployed artifact is three files —
 `index.html`, `app.js`, `query.js` — copied into the library root;
@@ -32,6 +47,7 @@ make fmt        # prettier --write . (defaults)
 make fmt-check  # prettier --check . — clean when formatting is current
 make smoke      # playwright test — serves the library, see below
 make example    # build the example library into example/ (gitignored)
+make screenshots  # regenerate docs/screenshots/ against the example library
 make deploy     # cp index.html, app.js, query.js into the library root (LIBRARY)
 make check-library  # calibre Check Library headlessly, read-only (see Deploy)
 ```

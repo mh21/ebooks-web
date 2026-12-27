@@ -29,6 +29,7 @@ import datetime
 import hashlib
 import io
 import json
+import re
 import shutil
 import sqlite3
 import struct
@@ -117,6 +118,40 @@ def must_download(url, what, retries):
     if data is None:
         fail(f"404 fetching {what} from {url}")
     return data
+
+
+def verify_epub_title(data, expected_title, what):
+    """The downloaded EPUB must BE the manifest's book — Project
+    Gutenberg ids shift and their search results drift, so a 200 on
+    the URL proves nothing about the content."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            opf_names = [n for n in archive.namelist() if n.endswith(".opf")]
+            if not opf_names:
+                fail(f"{what}: no OPF inside the EPUB")
+            opf = archive.read(opf_names[0]).decode("utf-8", "replace")
+    except zipfile.BadZipFile as error:
+        fail(f"{what}: not a valid EPUB ({error})")
+    match = re.search(r"<dc:title[^>]*>([^<]+)</dc:title>", opf)
+    if not match:
+        fail(f"{what}: no dc:title in the OPF")
+    got = match.group(1).lower()
+    want = expected_title.lower()
+    if want[:18] not in got and got[:18] not in want:
+        fail(
+            f"{what}: PG serves {match.group(1)!r}, manifest expects "
+            f"{expected_title!r} — the id has drifted; fix the manifest"
+        )
+
+
+def verify_txt_title(data, expected_title, what):
+    head = data[:4096].decode("utf-8", "replace").lower()
+    words = [w for w in re.split(r"\W+", expected_title.lower()) if len(w) > 4][:3]
+    if words and not any(w in head for w in words):
+        fail(
+            f"{what}: the plain text does not mention the manifest title "
+            f"— the id has drifted; fix the manifest"
+        )
 
 
 def extract_cover(epub_bytes):
@@ -354,6 +389,10 @@ def main():
                         f"{lock_entry['sha256']}, gutenberg serves "
                         f"{sha256_bytes(data)}"
                     )
+                if fmt == "epub":
+                    verify_epub_title(data, title, f"PG {pg_id} {fmt}")
+                else:
+                    verify_txt_title(data, title, f"PG {pg_id} {fmt}")
                 print(f"  {fmt}: fetched from gutenberg.org ({len(data)} bytes)")
                 time.sleep(args.delay)
             (directory / f"{name}.{fmt}").write_bytes(data)

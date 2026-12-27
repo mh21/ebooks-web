@@ -22,4 +22,10 @@ export default [
   // Prettier owns formatting; TypeScript (make check) owns types,
   // so no eslint jsdoc plugin rules here.
   prettier,
+  {
+    files: ["scripts/screenshots.mjs"],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.browser },
+    },
+  },
 ];

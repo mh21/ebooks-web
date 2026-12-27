@@ -6,7 +6,7 @@ LIBRARY ?= $(EBOOKS_LIBRARY)
 REQUIRE_LIBRARY = $(if $(strip $(LIBRARY)),,$(error EBOOKS_LIBRARY is not set — copy .envrc.example to .envrc (direnv) or export it))
 DB_SOURCE ?= $(LIBRARY)/metadata.db
 
-.PHONY: setup test coverage check lint fmt fmt-check smoke example deploy check-library
+.PHONY: setup test coverage check lint fmt fmt-check smoke example screenshots deploy check-library
 
 setup:
 	$(REQUIRE_LIBRARY)
@@ -37,6 +37,9 @@ smoke:
 
 example:
 	python3 scripts/build_example_library.py --out example
+
+screenshots: example
+	node scripts/screenshots.mjs
 
 deploy:
 	$(REQUIRE_LIBRARY)

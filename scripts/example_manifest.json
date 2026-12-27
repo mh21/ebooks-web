@@ -2,10 +2,13 @@
   "books": [
     {
       "title": "Three Men in a Boat (To Say Nothing of the Dog)",
-      "pg_id": 3080,
+      "pg_id": 308,
       "authors": ["Jerome K. Jerome"],
       "author_sort": "Jerome, Jerome K.",
-      "series": { "name": "Three Men", "index": 1 },
+      "series": {
+        "name": "Three Men",
+        "index": 1
+      },
       "tags": ["humour"],
       "rating": 5,
       "blurb": "Three men, a dog, and a river: a precise accounting of everything that can go wrong while floating down the Thames.",
@@ -17,10 +20,13 @@
     },
     {
       "title": "Three Men on the Bummel (Three Men #2)",
-      "pg_id": 2577,
+      "pg_id": 2183,
       "authors": ["Jerome K. Jerome"],
       "author_sort": "Jerome, Jerome K.",
-      "series": { "name": "Three Men", "index": 2 },
+      "series": {
+        "name": "Three Men",
+        "index": 2
+      },
       "tags": ["humour"],
       "rating": 4,
       "blurb": "The same three men, now unleashing their incompetence on German bicycles.",
@@ -31,10 +37,13 @@
     },
     {
       "title": "Idle Thoughts of an Idle Fellow (Idle Thoughts #1)",
-      "pg_id": 868,
+      "pg_id": 849,
       "authors": ["Jerome K. Jerome"],
       "author_sort": "Jerome, Jerome K.",
-      "series": { "name": "Idle Thoughts", "index": 1 },
+      "series": {
+        "name": "Idle Thoughts",
+        "index": 1
+      },
       "tags": ["humour", "essays"],
       "rating": 3,
       "languages": ["eng"],
@@ -43,17 +52,17 @@
       "pub_year": 1886
     },
     {
-      "title": "The Awful German Language",
-      "pg_id": 33275,
+      "title": "Write It Right: A Little Blacklist of Literary Faults",
+      "pg_id": 12474,
       "authors": ["Mark Twain"],
       "author_sort": "Twain, Mark",
       "tags": ["humour", "language"],
       "rating": 4,
-      "blurb": "A short, savage grammar lesson. Every exception Twain lists is real, which is the problem.",
+      "blurb": "Bierce corrects the language, one misplaced modifier at a time. He is never wrong, only outnumbered.",
       "languages": ["eng"],
       "formats": ["epub"],
       "days_ago": 30,
-      "pub_year": 1880
+      "pub_year": 1909
     },
     {
       "title": "The Importance of Being Earnest",
@@ -69,7 +78,7 @@
     },
     {
       "title": "The Devil's Dictionary",
-      "pg_id": 970,
+      "pg_id": 972,
       "authors": ["Ambrose Bierce"],
       "author_sort": "Bierce, Ambrose",
       "tags": ["satire", "reference"],
@@ -82,7 +91,7 @@
     },
     {
       "title": "Diary of a Nobody",
-      "pg_id": 6103,
+      "pg_id": 1026,
       "authors": ["Weedon Grossmith", "George Grossmith"],
       "author_sort": "Grossmith, George & Grossmith, Weedon",
       "tags": ["humour"],
@@ -97,9 +106,13 @@
       "pg_id": 11,
       "authors": ["Lewis Carroll"],
       "author_sort": "Carroll, Lewis",
-      "series": { "name": "Alice", "index": 1 },
+      "series": {
+        "name": "Alice",
+        "index": 1
+      },
       "tags": ["fantasy", "nonsense"],
       "rating": 3,
+      "blurb": "A fall down a rabbit-hole, followed by everything else.",
       "languages": ["eng"],
       "formats": ["epub"],
       "days_ago": 15,
@@ -122,7 +135,10 @@
       "pg_id": 55,
       "authors": ["L. Frank Baum"],
       "author_sort": "Baum, L. Frank",
-      "series": { "name": "Oz", "index": 1 },
+      "series": {
+        "name": "Oz",
+        "index": 1
+      },
       "tags": ["fantasy"],
       "languages": ["eng"],
       "formats": ["epub"],
@@ -131,10 +147,13 @@
     },
     {
       "title": "The Marvelous Land of Oz (Oz #2)",
-      "pg_id": 71,
+      "pg_id": 54,
       "authors": ["L. Frank Baum"],
       "author_sort": "Baum, L. Frank",
-      "series": { "name": "Oz", "index": 2 },
+      "series": {
+        "name": "Oz",
+        "index": 2
+      },
       "tags": ["fantasy"],
       "languages": ["eng"],
       "formats": ["epub"],
@@ -154,7 +173,7 @@
       "pub_year": 1884
     },
     {
-      "title": "The Book of Nonsense",
+      "title": "A Book of Nonsense",
       "pg_id": 13646,
       "authors": ["Edward Lear"],
       "author_sort": "Lear, Edward",
@@ -166,7 +185,7 @@
     },
     {
       "title": "The Life and Opinions of Tristram Shandy, Gentleman",
-      "pg_id": 10709,
+      "pg_id": 1079,
       "authors": ["Laurence Sterne"],
       "author_sort": "Sterne, Laurence",
       "tags": ["humour"],
@@ -191,7 +210,7 @@
     },
     {
       "title": "The Gentle Art of Making Enemies",
-      "pg_id": 22172,
+      "pg_id": 24650,
       "authors": ["James McNeill Whistler"],
       "author_sort": "Whistler, James McNeill",
       "tags": ["humour", "art"],
@@ -214,7 +233,7 @@
     },
     {
       "title": "Ten Thousand Dreams Interpreted",
-      "pg_id": 28270,
+      "pg_id": 926,
       "authors": ["Gustavus Hindman Miller"],
       "author_sort": "Miller, Gustavus Hindman",
       "tags": ["reference"],
