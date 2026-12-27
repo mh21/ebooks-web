@@ -1,0 +1,16 @@
+{
+  "name": "ebooks-web",
+  "private": true,
+  "type": "module",
+  "description": "Static web catalog with embedded reader for a Calibre library",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.15",
+    "sql.js": "1.17.0"
+  }
+}
