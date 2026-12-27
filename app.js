@@ -78,6 +78,7 @@ function cycleTheme() {
     THEME_ORDER[(order + 1) % THEME_ORDER.length],
   );
   applyTheme();
+  document.dispatchEvent(new CustomEvent("ebooks-theme"));
 }
 
 /**
@@ -90,6 +91,61 @@ function readProgress(uuid) {
     return raw ? /** @type {ProgressEntry} */ (JSON.parse(raw)) : null;
   } catch {
     return null;
+  }
+}
+
+/** @param {string} uuid @returns {void} */
+function removeProgress(uuid) {
+  localStorage.removeItem(PROGRESS_PREFIX + uuid);
+}
+
+/**
+ * @param {string} uuid
+ * @param {string} cfi
+ * @param {number} fraction
+ * @returns {void}
+ */
+function writeProgress(uuid, cfi, fraction) {
+  try {
+    localStorage.setItem(
+      PROGRESS_PREFIX + uuid,
+      JSON.stringify({ cfi, fraction, updatedAt: Date.now() }),
+    );
+  } catch {
+    // Private-mode quota errors drop the position; reading still works.
+  }
+}
+
+/**
+ * @typedef {object} ReaderPrefs
+ * @property {number} [fontSize] Font size percent (70–200).
+ * @property {"paginated" | "scrolled"} [flow]
+ */
+
+const PREFS_KEY = "ebooks-web:prefs";
+
+/** @returns {ReaderPrefs} */
+function readPrefs() {
+  try {
+    return {
+      .../** @type {ReaderPrefs} */ (
+        JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}")
+      ),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** @param {ReaderPrefs} prefs @returns {void} */
+function writePrefs(prefs) {
+  try {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ ...readPrefs(), ...prefs }),
+    );
+  } catch {
+    // Same quota posture as positions.
   }
 }
 
@@ -522,6 +578,1256 @@ function fmtRating(rating) {
   return String(Number(rating.toPrecision(2)));
 }
 
+/** Structural subset of WakeLockSentinel the dialog uses. */
+/** @typedef {{released: boolean, release: () => Promise<void>}} WakeLockLike */
+
+/**
+ * The full-viewport reader dialog: the app-side book fetch with byte
+ * progress and abort, the <foliate-view> embed, auto-hiding chrome,
+ * tap zones, TOC and in-book search drawers, CFI-exact progress
+ * persistence, and the wake-lock and fullscreen lifecycles.
+ */
+class ReaderDialog extends LitElement {
+  static properties = {
+    state: { state: true },
+    phase: { state: true },
+    download: { state: true },
+    error: { state: true },
+    chromeVisible: { state: true },
+    tocOpen: { state: true },
+    searchOpen: { state: true },
+    searchQuery: { state: true },
+    searchResults: { state: true },
+    searchProgress: { state: true },
+    searching: { state: true },
+    location: { state: true },
+    fixed: { state: true },
+    flow: { state: true },
+    columns: { state: true },
+    fontSize: { state: true },
+    narrow: { state: true },
+    coarse: { state: true },
+    dark: { state: true },
+  };
+
+  constructor() {
+    super();
+    // Reactive defaults in the constructor (see BookDrawer).
+    this.state = /** @type {"closed" | "loading" | "open" | "error"} */ (
+      "closed"
+    );
+    this.phase = /** @type {"download" | "parse"} */ ("download");
+    this.download = /** @type {{received: number, total: number} | null} */ (
+      null
+    );
+    this.error = /** @type {string | null} */ (null);
+    this.chromeVisible = true;
+    this.tocOpen = false;
+    this.searchOpen = false;
+    this.searchQuery = "";
+    this.searchResults =
+      /** @type {{label: string, subitems: {cfi: string, excerpt: string}[]}[]} */ ([]);
+    this.searchProgress = 0;
+    this.searching = false;
+    this.location = /** @type {FoliateLocation | null} */ (null);
+    this.fixed = false;
+    this.flow = /** @type {"paginated" | "scrolled"} */ ("paginated");
+    this.columns = 2;
+    this.fontSize = 100;
+    this.narrow = false;
+    this.coarse = false;
+    this.dark = resolvedTheme() === "dark";
+
+    this.#view = null;
+    this.#controller = null;
+    this.#target = null;
+    this.#file = null;
+    this.#sentinel = null;
+    this.#toc = [];
+    this.#searchToken = 0;
+    this.#hideTimer = 0;
+    this.#columnsTouched = false;
+    this.#searchTimer = 0;
+    const prefs = readPrefs();
+    this.fontSize = prefs.fontSize ?? 100;
+    this.flow = prefs.flow ?? "paginated";
+  }
+
+  #view = /** @type {FoliateView | null} */ (null);
+  #controller = /** @type {AbortController | null} */ (null);
+  #target = /** @type {{record: BookRecord, entry: FormatEntry} | null} */ (
+    null
+  );
+  #file = /** @type {File | null} */ (null);
+  #sentinel = /** @type {WakeLockLike | null} */ (null);
+  #toc = /** @type {FoliateTocItem[]} */ ([]);
+  #searchToken;
+  #hideTimer;
+  #columnsTouched;
+  #searchTimer;
+  #narrowQuery = matchMedia("(max-width: 699px)");
+  #coarseQuery = matchMedia("(pointer: coarse)");
+
+  connectedCallback() {
+    super.connectedCallback();
+    this.narrow = this.#narrowQuery.matches;
+    this.coarse = this.#coarseQuery.matches;
+    this.columns = this.narrow ? 1 : 2;
+    this.toggleAttribute("data-dark", this.dark);
+    document.addEventListener("keydown", this.#handleKey);
+    document.addEventListener("ebooks-theme", this.#syncTheme);
+    document.addEventListener("visibilitychange", this.#onVisibility);
+    window.addEventListener("pagehide", this.#releaseWakeLock);
+    this.#narrowQuery.addEventListener("change", this.#onBreakpoint);
+    this.#coarseQuery.addEventListener("change", this.#onBreakpoint);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    document.removeEventListener("keydown", this.#handleKey);
+    document.removeEventListener("ebooks-theme", this.#syncTheme);
+    document.removeEventListener("visibilitychange", this.#onVisibility);
+    window.removeEventListener("pagehide", this.#releaseWakeLock);
+    this.#narrowQuery.removeEventListener("change", this.#onBreakpoint);
+    this.#coarseQuery.removeEventListener("change", this.#onBreakpoint);
+  }
+
+  /**
+   * @param {BookRecord} record
+   * @param {FormatEntry} entry
+   */
+  async open(record, entry) {
+    if (this.state === "loading" || this.state === "open") this.#teardown();
+    this.#target = { record, entry };
+    this.#controller = new AbortController();
+    this.state = "loading";
+    this.phase = "download";
+    this.download = { received: 0, total: entry.size };
+    this.error = null;
+    this.chromeVisible = true;
+    this.tocOpen = false;
+    this.searchOpen = false;
+    this.searchResults = [];
+    this.location = null;
+    this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
+    try {
+      this.#file = await this.#fetchBook(bookUrl(record, entry), entry);
+      this.phase = "parse";
+      await this.#openView();
+    } catch (error) {
+      if (this.#isAbort(error)) return;
+      this.error = error instanceof Error ? error.message : String(error);
+      this.state = "error";
+    }
+  }
+
+  /** Close and reset; safe to call from anywhere. */
+  close() {
+    this.#teardown();
+  }
+
+  #teardown() {
+    if (this.state === "closed") return;
+    this.#releaseWakeLock();
+    this.#controller?.abort();
+    this.#controller = null;
+    this.#view?.close();
+    this.#view?.remove();
+    this.#view = null;
+    this.#file = null;
+    this.#target = null;
+    this.#toc = [];
+    this.state = "closed";
+    clearTimeout(this.#hideTimer);
+    this.dispatchEvent(new CustomEvent("closed", { bubbles: true }));
+  }
+
+  /**
+   * Fetch the book with byte progress; the signal belongs to the
+   * dialog's AbortController.
+   * @param {string} url
+   * @param {FormatEntry} entry
+   * @returns {Promise<File>}
+   */
+  async #fetchBook(url, entry) {
+    const signal = this.#controller?.signal;
+    const response = await fetch(url, { signal, cache: "no-cache" });
+    if (!response.ok)
+      throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    // entry.size is the db's on-disk size, so the bar also works under
+    // transparent encoding where Content-Length describes the wire
+    // form. Without a body, fall back to a single blob read.
+    const total = entry.size || 0;
+    let blob;
+    if (response.body) {
+      /** @type {Uint8Array<ArrayBuffer>[]} */
+      const chunks = [];
+      let received = 0;
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        chunks.push(value);
+        received += value.length;
+        this.download = { received, total };
+      }
+      blob = new Blob(chunks);
+    } else {
+      blob = await response.blob();
+    }
+    const name = decodeURIComponent(url.split("/").pop() ?? "book");
+    return new File([blob], name);
+  }
+
+  async #openView() {
+    await import(FOLIATE_URL);
+    const view = document.createElement("foliate-view");
+    this.#view = view;
+    view.addEventListener("relocate", this.#onRelocate);
+    view.addEventListener("load", this.#onLoad);
+    this.state = "open";
+    await this.updateComplete;
+    const stage = this.renderRoot.querySelector(".stage");
+    stage?.append(view);
+    try {
+      await view.open(/** @type {File} */ (this.#file));
+      this.fixed = view.isFixedLayout;
+      this.#toc = view.book.toc ?? [];
+      this.#applyLayout();
+      this.#applyStyles();
+      const record = /** @type {{record: BookRecord, entry: FormatEntry}} */ (
+        this.#target
+      ).record;
+      const stored = readProgress(record.uuid);
+      // CFI-exact resume; a stale CFI resets the book to unread.
+      const cfi =
+        stored?.cfi && view.resolveNavigation(stored.cfi) ? stored.cfi : null;
+      if (stored && !cfi) removeProgress(record.uuid);
+      await view.init(cfi ? { lastLocation: cfi } : {});
+    } catch (error) {
+      this.#teardownViewOnly();
+      throw error;
+    }
+    this.#showChrome();
+    this.#acquireWakeLock();
+  }
+
+  #teardownViewOnly() {
+    this.#view?.close();
+    this.#view?.remove();
+    this.#view = null;
+  }
+
+  /** Paginator attributes per breakpoint; fixed layout ignores these. */
+  #applyLayout() {
+    const view = this.#view;
+    if (!view) return;
+    const renderer = view.renderer;
+    renderer.setAttribute("flow", this.flow);
+    renderer.setAttribute("max-inline-size", this.narrow ? "34rem" : "42rem");
+    renderer.setAttribute(
+      "max-column-count",
+      String(this.fixed ? 1 : this.columns),
+    );
+  }
+
+  /** Font size through the paginator's setStyles; a no-op on fixed layout. */
+  #applyStyles() {
+    this.#view?.renderer.setStyles?.(`html { font-size: ${this.fontSize}%; }`);
+  }
+
+  #onRelocate = (/** @type {CustomEvent<FoliateLocation>} */ event) => {
+    this.location = event.detail;
+    const record = this.#target?.record;
+    if (record)
+      writeProgress(record.uuid, event.detail.cfi, event.detail.fraction);
+  };
+
+  #onLoad = (
+    /** @type {CustomEvent<{doc: Document, index: number}>} */ event,
+  ) => {
+    const { doc } = event.detail;
+    // Events inside the blob iframe do not reach the parent document.
+    doc.addEventListener("mousemove", this.#wakeChrome);
+    doc.addEventListener("keydown", this.#handleKey);
+  };
+
+  /**
+   * @param {import("lit").PropertyValues} changed
+   */
+  willUpdate(changed) {
+    if (changed.has("dark")) this.toggleAttribute("data-dark", this.dark);
+    if (changed.has("state"))
+      this.toggleAttribute("hidden", this.state === "closed");
+    if (changed.has("narrow") || changed.has("coarse")) this.#applyLayout();
+  }
+
+  #handleKey = (/** @type {KeyboardEvent} */ event) => {
+    if (this.state === "closed" || event.defaultPrevented) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("input, select, textarea, [contenteditable]")
+    )
+      return;
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    switch (event.key) {
+      case "Escape":
+        event.preventDefault();
+        if (this.state === "loading") this.close();
+        else if (this.searchOpen) this.#closeSearch();
+        else if (this.tocOpen) this.tocOpen = false;
+        else this.close();
+        return;
+      case "/":
+        if (this.state === "open" && plain) {
+          event.preventDefault();
+          this.#openSearch();
+        }
+        return;
+      case "f":
+        if (this.state === "open" && plain && this.#fullscreenSupported) {
+          event.preventDefault();
+          this.#toggleFullscreen();
+        }
+        return;
+      case "t":
+        if (this.state === "open" && plain) {
+          event.preventDefault();
+          cycleTheme();
+        }
+        return;
+      case " ":
+      case "ArrowRight":
+        if (this.state === "open" && !this.searchOpen) {
+          event.preventDefault();
+          this.#view?.goRight();
+          this.#armHide();
+        }
+        return;
+      case "ArrowLeft":
+        if (this.state === "open" && !this.searchOpen) {
+          event.preventDefault();
+          this.#view?.goLeft();
+          this.#armHide();
+        }
+        return;
+    }
+  };
+
+  get #fullscreenSupported() {
+    return document.fullscreenEnabled === true;
+  }
+
+  #toggleFullscreen() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      this.requestFullscreen().catch(() => {});
+    }
+  }
+
+  #syncTheme = () => {
+    this.dark = resolvedTheme() === "dark";
+  };
+
+  #onBreakpoint = () => {
+    this.narrow = this.#narrowQuery.matches;
+    this.coarse = this.#coarseQuery.matches;
+    if (!this.#columnsTouched) this.columns = this.narrow ? 1 : 2;
+    this.#applyLayout();
+  };
+
+  #onVisibility = () => {
+    if (document.visibilityState === "visible") this.#acquireWakeLock();
+  };
+
+  async #acquireWakeLock() {
+    if (
+      this.state !== "open" ||
+      document.visibilityState !== "visible" ||
+      !("wakeLock" in navigator) ||
+      this.#sentinel?.released === false
+    )
+      return;
+    try {
+      this.#sentinel = /** @type {WakeLockLike} */ (
+        await navigator.wakeLock.request("screen")
+      );
+    } catch {
+      // System denials (power save, hidden tab) degrade silently.
+    }
+  }
+
+  #releaseWakeLock = () => {
+    const sentinel = this.#sentinel;
+    this.#sentinel = null;
+    if (sentinel && sentinel.released === false)
+      sentinel.release().catch(() => {});
+  };
+
+  #showChrome() {
+    this.chromeVisible = true;
+    this.#armHide();
+  }
+
+  #armHide() {
+    clearTimeout(this.#hideTimer);
+    if (this.state !== "open" || this.tocOpen || this.searchOpen) return;
+    this.#hideTimer = setTimeout(
+      () => {
+        this.chromeVisible = false;
+      },
+      this.coarse ? 3500 : 2500,
+    );
+  }
+
+  #wakeChrome = () => {
+    // Touch input synthesizes mousemove; only mouse use shows chrome.
+    if (this.coarse) return;
+    if (!this.chromeVisible) this.chromeVisible = true;
+    this.#armHide();
+  };
+
+  #toggleChrome() {
+    this.chromeVisible = !this.chromeVisible;
+    if (this.chromeVisible) this.#armHide();
+  }
+
+  #cycleFlow() {
+    this.flow = this.flow === "paginated" ? "scrolled" : "paginated";
+    writePrefs({ flow: this.flow });
+    this.#applyLayout();
+  }
+
+  #cycleColumns() {
+    this.columns = this.columns >= 3 ? 1 : this.columns + 1;
+    this.#columnsTouched = true;
+    this.#applyLayout();
+  }
+
+  /**
+   * @param {number} delta
+   */
+  #bumpFont(delta) {
+    this.fontSize = Math.min(200, Math.max(70, this.fontSize + delta));
+    writePrefs({ fontSize: this.fontSize });
+    this.#applyStyles();
+  }
+
+  #openSearch() {
+    this.searchOpen = true;
+    this.tocOpen = false;
+    this.#armHide();
+    this.updateComplete.then(() => {
+      const input = /** @type {HTMLInputElement | null} */ (
+        this.renderRoot.querySelector(".search-panel input")
+      );
+      input?.focus();
+      input?.select();
+    });
+  }
+
+  #closeSearch() {
+    this.searchOpen = false;
+    this.searchResults = [];
+    this.searchProgress = 0;
+    this.searchQuery = "";
+    this.#searchToken++;
+    this.#view?.clearSearch();
+    const input = /** @type {HTMLInputElement | null} */ (
+      this.renderRoot.querySelector(".search-panel input")
+    );
+    if (input) input.value = "";
+  }
+
+  #onSearchInput = (/** @type {Event} */ event) => {
+    const value = /** @type {HTMLInputElement} */ (event.target).value;
+    this.searchQuery = value;
+    clearTimeout(this.#searchTimer);
+    this.#searchTimer = setTimeout(() => this.#runSearch(), 250);
+  };
+
+  async #runSearch() {
+    const view = this.#view;
+    const query = this.searchQuery.trim();
+    if (!view || !query) return;
+    const token = ++this.#searchToken;
+    this.searchResults = [];
+    this.searching = true;
+    this.searchProgress = 0;
+    try {
+      for await (const result of view.search({ query })) {
+        if (token !== this.#searchToken) return;
+        if (result === "done") break;
+        if ("progress" in result) {
+          this.searchProgress = result.progress;
+          continue;
+        }
+        if ("subitems" in result) {
+          this.searchResults = [
+            ...this.searchResults,
+            { label: result.label, subitems: result.subitems },
+          ];
+        }
+      }
+    } catch (error) {
+      console.error("ebooks-web: search failed", error);
+    }
+    if (token === this.#searchToken) this.searching = false;
+  }
+
+  /**
+   * @param {string} target
+   */
+  #goTo(target) {
+    this.#view
+      ?.goTo(target)
+      .catch((error) => console.error("ebooks-web: navigation failed", error));
+    this.tocOpen = false;
+    this.#armHide();
+  }
+
+  /**
+   * @param {string} target
+   */
+  #goToResult(target) {
+    this.#view
+      ?.goTo(target)
+      .catch((error) => console.error("ebooks-web: navigation failed", error));
+    this.#armHide();
+  }
+
+  #onScrub = (/** @type {Event} */ event) => {
+    const value = parseFloat(
+      /** @type {HTMLInputElement} */ (event.target).value,
+    );
+    if (Number.isFinite(value)) this.#view?.goToFraction(value).catch(() => {});
+  };
+
+  /**
+   * @param {unknown} error
+   * @returns {boolean}
+   */
+  #isAbort(error) {
+    return (
+      this.#controller == null &&
+      error instanceof DOMException &&
+      error.name === "AbortError"
+    );
+  }
+
+  /**
+   * @param {FoliateTocItem[]} items
+   * @returns {import("lit").TemplateResult}
+   */
+  #tocList(items) {
+    return html`
+      <ol>
+        ${items.map(
+          (item) => html`
+            <li>
+              <a
+                href="#"
+                @click=${(/** @type {Event} */ event) => {
+                  event.preventDefault();
+                  this.#goTo(item.href);
+                }}
+                >${item.label}</a
+              >
+              ${item.subitems?.length ? this.#tocList(item.subitems) : nothing}
+            </li>
+          `,
+        )}
+      </ol>
+    `;
+  }
+
+  render() {
+    if (this.state === "closed") return nothing;
+    const record = this.#target?.record ?? null;
+    return html`
+      <div class="backdrop">
+        <div class="stage" @mousemove=${this.#wakeChrome}></div>
+        ${this.state === "loading" ? this.#loadingTpl(record) : nothing}
+        ${this.state === "error" ? this.#errorTpl(record) : nothing}
+        ${this.state === "open" && record ? this.#openTpl(record) : nothing}
+      </div>
+    `;
+  }
+
+  /**
+   * @param {BookRecord | null} record
+   */
+  #loadingTpl(record) {
+    const { received, total } = this.download ?? { received: 0, total: 0 };
+    const pct = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
+    return html`
+      <div class="overlay">
+        <h2>${record?.title ?? ""}</h2>
+        ${
+          this.phase === "download"
+            ? html`<div class="bar">
+                  ${total ? html`<div style="width: ${pct}%"></div>` : nothing}
+                </div>
+                <p class="loading-detail">
+                  ${humanSize(received)}${total ? ` of ${humanSize(total)}` : ""}
+                </p>`
+            : html`<div class="spinner"></div>
+                <p class="loading-detail">Opening book…</p>`
+        }
+        <button class="secondary" @click=${() => this.close()}>Cancel</button>
+      </div>
+    `;
+  }
+
+  /**
+   * @param {BookRecord | null} record
+   */
+  #errorTpl(record) {
+    const entry = this.#target?.entry;
+    return html`
+      <div class="overlay" role="alert">
+        <h2>Could not open this book</h2>
+        <p class="loading-detail">${this.error}</p>
+        ${
+          record && entry
+            ? html`<a
+                class="primary"
+                href=${bookUrl(record, entry)}
+                download
+                @click=${() => {}}
+              >
+                Download ${entry.format}
+              </a>`
+            : nothing
+        }
+        <button class="secondary" @click=${() => this.close()}>Close</button>
+      </div>
+    `;
+  }
+
+  /**
+   * @param {BookRecord} record
+   */
+  #openTpl(record) {
+    const fraction = this.location?.fraction ?? 0;
+    const pct = Math.round(fraction * 100);
+    const section = this.location?.section;
+    const loc = this.location?.location;
+    const chapter = this.location?.tocItem?.label;
+    const position = this.fixed
+      ? `Page ${(section?.current ?? 0) + 1} of ${section?.total ?? "?"}`
+      : `${loc ? `Loc ${loc.current} / ${loc.total} · ` : ""}${pct}%`;
+    return html`
+      ${
+        this.coarse
+          ? html`<div
+                class="tapzone left"
+                data-tapzone="left"
+                data-active
+                @click=${() => {
+                  this.#view?.goLeft();
+                  this.#armHide();
+                }}
+              ></div>
+              <div
+                class="tapzone right"
+                data-tapzone="right"
+                data-active
+                @click=${() => {
+                  this.#view?.goRight();
+                  this.#armHide();
+                }}
+              ></div>
+              <div
+                class="tapzone center"
+                data-tapzone="center"
+                ?data-active=${!this.chromeVisible}
+                @click=${() => this.#toggleChrome()}
+              ></div>`
+          : nothing
+      }
+      <header
+        class="toolbar top ${this.chromeVisible ? "" : "hide"}"
+        @mousemove=${this.#wakeChrome}
+      >
+        <button
+          class="icon"
+          aria-label="Close reader"
+          title="Close (Escape)"
+          @click=${() => this.close()}
+        >
+          ✕
+        </button>
+        <button
+          class="icon"
+          aria-label="Table of contents"
+          title="Contents"
+          @click=${() => {
+            this.tocOpen = !this.tocOpen;
+            if (this.tocOpen) this.searchOpen = false;
+            this.#armHide();
+          }}
+        >
+          ☰
+        </button>
+        <button
+          class="icon"
+          aria-label="Search in book"
+          title="Search (/)"
+          @click=${() =>
+            this.searchOpen ? this.#closeSearch() : this.#openSearch()}
+        >
+          ⌕
+        </button>
+        <span class="grow title" title=${record.title}>${record.title}</span>
+        <span class="desktop-controls">
+          ${
+            this.fixed
+              ? nothing
+              : html`<button
+                    class="control"
+                    title="Flow"
+                    @click=${() => this.#cycleFlow()}
+                  >
+                    Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
+                  </button>
+                  <button
+                    class="control"
+                    title="Columns"
+                    @click=${() => this.#cycleColumns()}
+                  >
+                    Cols: ${this.columns}
+                  </button>
+                  <button
+                    class="control"
+                    title="Decrease text size"
+                    @click=${() => this.#bumpFont(-10)}
+                  >
+                    A−
+                  </button>
+                  <button
+                    class="control"
+                    title="Increase text size"
+                    @click=${() => this.#bumpFont(10)}
+                  >
+                    A+
+                  </button>`
+          }
+          <button
+            class="control"
+            title="Toggle theme (t)"
+            aria-label="Toggle theme"
+            @click=${() => cycleTheme()}
+          >
+            ◐
+          </button>
+          ${
+            this.#fullscreenSupported
+              ? html`<button
+                  class="control"
+                  title="Fullscreen (f)"
+                  aria-label="Toggle fullscreen"
+                  @click=${() => this.#toggleFullscreen()}
+                >
+                  ⛶
+                </button>`
+              : nothing
+          }
+        </span>
+        <span class="pct">${pct}%</span>
+        <button
+          class="icon more-toggle"
+          aria-label="More controls"
+          @click=${() => {
+            const sheet = this.renderRoot.querySelector(".sheet");
+            sheet?.classList.toggle("open");
+          }}
+        >
+          ⋮
+        </button>
+      </header>
+      <div class="sheet">
+        <button class="control" @click=${() => this.#cycleFlow()}>
+          Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
+        </button>
+        ${
+          this.fixed
+            ? nothing
+            : html`<button class="control" @click=${() => this.#cycleColumns()}>
+                  Cols: ${this.columns}
+                </button>
+                <button class="control" @click=${() => this.#bumpFont(-10)}>
+                  A−
+                </button>
+                <button class="control" @click=${() => this.#bumpFont(10)}>
+                  A+
+                </button>`
+        }
+        <button class="control" @click=${() => cycleTheme()}>Theme</button>
+        ${
+          this.#fullscreenSupported
+            ? html`<button
+                class="control"
+                @click=${() => this.#toggleFullscreen()}
+              >
+                Fullscreen
+              </button>`
+            : nothing
+        }
+      </div>
+      <nav
+        class="toc ${this.tocOpen ? "open" : ""}"
+        aria-label="Table of contents"
+        aria-hidden=${!this.tocOpen}
+      >
+        ${
+          this.#toc.length
+            ? this.#tocList(this.#toc)
+            : html`<p class="loading-detail">No table of contents.</p>`
+        }
+      </nav>
+      <div
+        class="search-panel ${this.searchOpen ? "open" : ""}"
+        aria-hidden=${!this.searchOpen}
+      >
+        <input
+          type="search"
+          placeholder="Search in book…"
+          aria-label="Search in book"
+          @input=${this.#onSearchInput}
+          @keydown=${(/** @type {KeyboardEvent} */ event) => {
+            if (event.key === "Escape") this.#closeSearch();
+          }}
+        />
+        <div class="results">
+          ${
+            this.searching
+              ? html`<p class="loading-detail">
+                  Searching… ${Math.round(this.searchProgress * 100)}%
+                </p>`
+              : nothing
+          }
+          ${this.searchResults.map(
+            (group) => html`
+              <div class="group">
+                <div class="group-label">${group.label}</div>
+                ${group.subitems.map(
+                  (hit) =>
+                    html`<button
+                      class="hit"
+                      @click=${() => this.#goToResult(hit.cfi)}
+                    >
+                      ${hit.excerpt}
+                    </button>`,
+                )}
+              </div>
+            `,
+          )}
+        </div>
+      </div>
+      <footer
+        class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
+        @mousemove=${this.#wakeChrome}
+      >
+        <button
+          class="icon"
+          aria-label="Previous page"
+          @click=${() => {
+            this.#view?.goLeft();
+            this.#armHide();
+          }}
+        >
+          ◀
+        </button>
+        <input
+          class="scrubber"
+          type="range"
+          min="0"
+          max="1"
+          step="0.001"
+          .value=${String(fraction)}
+          aria-label="Position in book"
+          @change=${this.#onScrub}
+        />
+        <span class="position">
+          ${chapter ? `${chapter} · ` : ""}${position}
+        </span>
+        <button
+          class="icon"
+          aria-label="Next page"
+          @click=${() => {
+            this.#view?.goRight();
+            this.#armHide();
+          }}
+        >
+          ▶
+        </button>
+      </footer>
+    `;
+  }
+
+  static styles = css`
+    :host {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      font-family: system-ui, sans-serif;
+    }
+    .backdrop {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .stage {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+    }
+    foliate-view {
+      display: block;
+      inline-size: 100%;
+      block-size: 100%;
+    }
+    :host([data-dark]) foliate-view::part(filter) {
+      filter: invert(1) hue-rotate(180deg);
+    }
+    .tapzone {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      inline-size: 33.33%;
+      z-index: 3;
+      pointer-events: none;
+    }
+    .tapzone.left {
+      inset-inline-start: 0;
+    }
+    .tapzone.right {
+      inset-inline-end: 0;
+    }
+    .tapzone.center {
+      inset-inline-start: 33.33%;
+      inset-inline-end: 33.33%;
+    }
+    .tapzone[data-active] {
+      pointer-events: auto;
+    }
+    .toolbar {
+      position: absolute;
+      inset-inline: 0;
+      z-index: 5;
+      display: flex;
+      gap: 0.35rem;
+      align-items: center;
+      box-sizing: border-box;
+      padding: 0.4rem max(0.75rem, env(safe-area-inset-right)) 0.4rem
+        max(0.75rem, env(safe-area-inset-left));
+      background: color-mix(in srgb, var(--surface) 85%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      transition:
+        opacity 0.2s ease,
+        visibility 0.2s;
+    }
+    .toolbar.top {
+      top: 0;
+    }
+    .toolbar.bottom {
+      bottom: 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 0;
+      padding-block-end: max(0.4rem, env(safe-area-inset-bottom));
+    }
+    .toolbar.hide {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .toolbar button {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      box-sizing: border-box;
+      padding: 0 0.55rem;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    .toolbar button:hover {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    .toolbar .grow {
+      flex: 1;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .pct,
+    .position {
+      color: var(--muted);
+      white-space: nowrap;
+      font-size: 0.9rem;
+    }
+    .scrubber {
+      flex: 1;
+      min-inline-size: 3rem;
+      accent-color: var(--accent);
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 8;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 1.5rem;
+      background: var(--bg);
+    }
+    .overlay h2 {
+      margin: 0;
+      font-size: 1.2rem;
+      max-inline-size: 34rem;
+    }
+    .loading-detail {
+      color: var(--muted);
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .bar {
+      inline-size: min(24rem, 80vw);
+      block-size: 6px;
+      border-radius: 3px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .bar > div {
+      block-size: 100%;
+      background: var(--accent);
+      transition: width 0.15s ease;
+    }
+    .spinner {
+      inline-size: 32px;
+      block-size: 32px;
+      border-radius: 50%;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    .primary,
+    .secondary {
+      min-block-size: 48px;
+      padding: 0 1.4rem;
+      border-radius: 10px;
+      font: inherit;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--accent);
+    }
+    .primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+    .secondary {
+      background: transparent;
+      color: var(--accent);
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .sheet {
+      position: absolute;
+      inset-inline-end: 0.5rem;
+      top: calc(48px + 0.5rem);
+      z-index: 6;
+      display: none;
+      flex-direction: column;
+      gap: 0.3rem;
+      padding: 0.5rem;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: 0 8px 32px rgb(0 0 0 / 0.25);
+    }
+    .sheet.open {
+      display: flex;
+    }
+    .sheet button,
+    .desktop-controls {
+      display: contents;
+    }
+    .desktop-controls .control,
+    .sheet .control {
+      display: inline-flex;
+      align-items: center;
+      min-block-size: 44px;
+      padding: 0 0.7rem;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .desktop-controls .control:hover,
+    .sheet .control:hover {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    .toc {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      z-index: 6;
+      inline-size: min(20rem, 85vw);
+      box-sizing: border-box;
+      overflow-y: auto;
+      padding: 1rem max(1rem, env(safe-area-inset-right)) 2rem
+        max(1rem, env(safe-area-inset-left));
+      background: var(--surface);
+      border-inline-end: 1px solid var(--border);
+      transform: translateX(-105%);
+      visibility: hidden;
+      transition:
+        transform 0.2s ease,
+        visibility 0.2s;
+    }
+    .toc.open {
+      transform: translateX(0);
+      visibility: visible;
+    }
+    .toc ol {
+      margin: 0;
+      padding-inline-start: 1rem;
+      list-style: none;
+    }
+    .toc > ol {
+      padding-inline-start: 0;
+    }
+    .toc li {
+      margin-block: 0.1rem;
+    }
+    .toc a {
+      display: block;
+      padding: 0.5rem 0.4rem;
+      border-radius: 6px;
+      color: var(--fg);
+      text-decoration: none;
+      overflow-wrap: anywhere;
+    }
+    .toc a:hover {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    .search-panel {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      z-index: 6;
+      inline-size: min(24rem, 100vw);
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border-inline-start: 1px solid var(--border);
+      transform: translateX(105%);
+      visibility: hidden;
+      transition:
+        transform 0.2s ease,
+        visibility 0.2s;
+    }
+    .search-panel.open {
+      transform: translateX(0);
+      visibility: visible;
+    }
+    .search-panel input {
+      box-sizing: border-box;
+      margin: 0.75rem;
+      min-block-size: 44px;
+      padding: 0 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+    }
+    .results {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 0.75rem 1rem;
+    }
+    .group-label {
+      padding: 0.4rem 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .hit {
+      display: block;
+      inline-size: 100%;
+      box-sizing: border-box;
+      margin-block: 0.2rem;
+      padding: 0.5rem 0.6rem;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+    .hit:hover {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    .more-toggle {
+      display: none;
+    }
+    @media (max-width: 699px) {
+      .desktop-controls {
+        display: none;
+      }
+      .more-toggle {
+        display: inline-flex;
+      }
+      .pct {
+        display: none;
+      }
+      .search-panel {
+        inset-inline: 0;
+        inset-block-start: auto;
+        inline-size: auto;
+        max-block-size: 70dvh;
+        border-inline-start: 0;
+        border-top: 1px solid var(--border);
+        transform: translateY(105%);
+        padding-block-end: max(0.5rem, env(safe-area-inset-bottom));
+      }
+      .search-panel.open {
+        transform: translateY(0);
+      }
+      .toc {
+        inline-size: min(20rem, 88vw);
+      }
+    }
+  `;
+}
+
 /**
  * The application shell: db load with error banner and retry, search,
  * facets, sort, cover grid, drawer, and the reader dialog.
@@ -871,8 +2177,31 @@ class CatalogApp extends LitElement {
           this.filters = { ...this.filters, tag: event.detail };
           this.selected = null;
         }}
+        @read=${(
+          /** @type {CustomEvent<{record: BookRecord, entry: FormatEntry}>} */ event,
+        ) => {
+          const { record, entry } = event.detail;
+          this.selected = null;
+          this.#openReader(record, entry);
+        }}
       ></book-drawer>
+      <reader-dialog
+        @opened=${() => (this.readerOpen = true)}
+        @closed=${() => {
+          this.readerOpen = false;
+          this.#refreshProgress();
+        }}
+      ></reader-dialog>
     `;
+  }
+
+  /**
+   * @param {BookRecord} record
+   * @param {FormatEntry} entry
+   */
+  #openReader(record, entry) {
+    const dialog = this.renderRoot.querySelector("reader-dialog");
+    if (dialog instanceof ReaderDialog) dialog.open(record, entry);
   }
 
   /**
@@ -1103,4 +2432,5 @@ class CatalogApp extends LitElement {
 }
 
 customElements.define("book-drawer", BookDrawer);
+customElements.define("reader-dialog", ReaderDialog);
 customElements.define("catalog-app", CatalogApp);
