@@ -156,6 +156,23 @@ export const searchCount = (query) => {
 };
 
 /**
+ * The book a bare load sorts first under the default sort: date
+ * added, newest first, tiebreak author_sort then the title sort key
+ * — the app comparator, replicated for expectations.
+ * @param {import("../query.js").BookRecord[]} [list]
+ */
+export function newestFirst(list = records) {
+  const compare = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+  return [...list].sort(
+    (a, b) =>
+      (b.timestamp ? Date.parse(b.timestamp) : 0) -
+        (a.timestamp ? Date.parse(a.timestamp) : 0) ||
+      compare(a.author_sort, b.author_sort) ||
+      compare(a.sort, b.sort),
+  )[0];
+}
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

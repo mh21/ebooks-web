@@ -2681,7 +2681,7 @@ class CatalogApp extends LitElement {
     this.dbError = /** @type {string | null} */ (null);
     this.records = /** @type {BookRecord[]} */ ([]);
     this.search = "";
-    this.sort = "title";
+    this.sort = "date";
     this.filters =
       /** @type {{author: string, series: string, tag: string, format: string}} */ ({
         author: "",
@@ -2804,7 +2804,7 @@ class CatalogApp extends LitElement {
     if (this.search) params.set("q", this.search);
     for (const [key, value] of Object.entries(this.filters))
       if (value) params.set(key, value);
-    if (this.sort !== "title") params.set("sort", this.sort);
+    if (this.sort !== "date") params.set("sort", this.sort);
     const query = params.toString();
     const target = `${location.pathname}${query ? `?${query}` : ""}${hash === undefined ? location.hash : hash}`;
     if (mode === "push") history.pushState(null, "", target);
@@ -2836,7 +2836,7 @@ class CatalogApp extends LitElement {
         tag: params.get("tag") ?? "",
         format: params.get("format") ?? "",
       };
-      this.sort = params.get("sort") ?? "title";
+      this.sort = params.get("sort") ?? "date";
 
       const dialog =
         this.renderRoot.querySelector("reader-dialog") instanceof ReaderDialog
@@ -2927,9 +2927,13 @@ class CatalogApp extends LitElement {
             a.series_index - b.series_index ||
             byTitle(a, b)
           : byTitle(a, b)),
+      // The default sort: date added, newest first, with a
+      // deterministic tiebreak chain.
       date: (a, b) =>
         (b.timestamp ? Date.parse(b.timestamp) : 0) -
-          (a.timestamp ? Date.parse(a.timestamp) : 0) || byTitle(a, b),
+          (a.timestamp ? Date.parse(a.timestamp) : 0) ||
+        collator.compare(a.author_sort, b.author_sort) ||
+        byTitle(a, b),
       rating: (a, b) => b.rating - a.rating || byTitle(a, b),
       // Re-evaluated per query: the progress map mutates as books are read.
       recent: (a, b) =>
@@ -2938,6 +2942,52 @@ class CatalogApp extends LitElement {
     };
     return [...list].sort(comparators[this.sort] ?? byTitle);
   }
+
+  /**
+   * In-progress books for the continue-reading shelf: stored
+   * positions with 0 < fraction < 1, newest updatedAt first,
+   * capped. Derived from localStorage (via progressMap), never
+   * from URL state, and shown only on the unfiltered view.
+   * @returns {{record: BookRecord, progress: ProgressEntry}[]}
+   */
+  #continueList() {
+    if (this.search || Object.values(this.filters).some(Boolean)) return [];
+    /** @type {{record: BookRecord, progress: ProgressEntry}[]} */
+    const entries = [];
+    for (const record of this.records) {
+      const progress = this.progressMap.get(record.uuid);
+      if (progress && progress.fraction > 0 && progress.fraction < 1)
+        entries.push({ record, progress });
+    }
+    entries.sort((a, b) => b.progress.updatedAt - a.progress.updatedAt);
+    return entries.slice(0, 12);
+  }
+
+  /**
+   * Open a book for reading from wherever it is addressed (shelf,
+   * deep link): the reader resumes from the stored position, and
+   * the panel hash is pushed so back closes the reader.
+   * @param {BookRecord} record
+   */
+  #openRecord(record) {
+    const entry = preferredFormat(record);
+    if (!entry) {
+      this.#openDrawer(record);
+      return;
+    }
+    this.#openReader(record, entry);
+    this.#writeUrl("push", `#read/${record.uuid}`);
+  }
+
+  #shelfKeydown = (/** @type {KeyboardEvent} */ event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const item = event.currentTarget;
+    if (!(item instanceof Element)) return;
+    event.preventDefault();
+    const uuid = item.getAttribute("data-uuid");
+    const record = this.records.find((r) => r.uuid === uuid);
+    if (record) this.#openRecord(record);
+  };
 
   /**
    * @param {BookRecord} record
@@ -3125,6 +3175,7 @@ class CatalogApp extends LitElement {
             : nothing
         }
       </div>
+      ${this.#shelfTpl()}
       ${
         this.dbState === "error"
           ? html`<div class="error-banner" role="alert">
@@ -3182,6 +3233,47 @@ class CatalogApp extends LitElement {
           if (!this.#applyingUrl) this.#writeUrl("replace", "");
         }}
       ></reader-dialog>
+    `;
+  }
+
+  /**
+   * @returns {import("lit").TemplateResult | typeof nothing}
+   */
+  #shelfTpl() {
+    const entries = this.#continueList();
+    if (!entries.length) return nothing;
+    return html`
+      <section class="shelf" aria-label="Continue reading">
+        ${entries.map(
+          ({ record, progress }) => html`
+            <div
+              class="shelf-item"
+              role="button"
+              tabindex="0"
+              data-uuid=${record.uuid}
+              @click=${() => this.#openRecord(record)}
+              @keydown=${this.#shelfKeydown}
+            >
+              ${
+                coverUrl(record)
+                  ? html`<img
+                      src=${coverUrl(record)}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                    />`
+                  : html`<div class="nocover">📚</div>`
+              }
+              <div class="pbar">
+                <div
+                  style="width: ${Math.round(progress.fraction * 100)}%"
+                ></div>
+              </div>
+              <div class="shelf-title">${record.title}</div>
+            </div>
+          `,
+        )}
+      </section>
     `;
   }
 
@@ -3338,6 +3430,58 @@ class CatalogApp extends LitElement {
       justify-content: center;
       padding: 1rem max(1rem, env(safe-area-inset-right)) 2rem
         max(1rem, env(safe-area-inset-left));
+    }
+    .shelf {
+      display: flex;
+      gap: 0.75rem;
+      overflow-x: auto;
+      padding: 0.75rem max(1rem, env(safe-area-inset-right)) 0.25rem
+        max(1rem, env(safe-area-inset-left));
+      scrollbar-width: thin;
+    }
+    .shelf-item {
+      flex: 0 0 auto;
+      inline-size: 96px;
+      cursor: pointer;
+      border-radius: 8px;
+    }
+    .shelf-item:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .shelf-item img,
+    .shelf-item .nocover {
+      inline-size: 96px;
+      aspect-ratio: 2 / 3;
+      object-fit: cover;
+      display: block;
+      border-radius: 8px;
+      background: var(--border);
+    }
+    .shelf-item .nocover {
+      display: grid;
+      place-items: center;
+      font-size: 1.5rem;
+    }
+    .shelf-item .pbar {
+      margin-block-start: 4px;
+      block-size: 3px;
+      border-radius: 2px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .shelf-item .pbar > div {
+      block-size: 100%;
+      background: var(--accent);
+    }
+    .shelf-title {
+      margin-block-start: 4px;
+      font-size: 0.78rem;
+      line-height: 1.2;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
     .empty-state {
       grid-column: 1 / -1;

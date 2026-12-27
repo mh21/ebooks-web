@@ -5,11 +5,17 @@
 import {
   conjunctiveAuthor,
   deepHit,
+  epubHost,
   expect,
   gridReady,
+  newestFirst,
+  openThroughUi,
+  progressEntry,
+  readerState,
   records,
   searchCount,
   test,
+  waitForReaderOpen,
 } from "./helpers.js";
 
 test("boots under the CSP with no violations", async ({ page }) => {
@@ -151,6 +157,80 @@ test("a conflicting search shows the empty state with a clear action", async ({
   const url = new URL(page.url());
   expect(url.searchParams.get("author")).toBeNull();
   expect(url.searchParams.get("q")).toBeNull();
+});
+
+test("a bare load sorts by date added, newest first", async ({ page }) => {
+  await page.goto("/");
+  await gridReady(page);
+  const expected = newestFirst();
+  await expect(page.locator(".card .title").first()).toHaveText(expected.title);
+  // The default sort is not serialized into the URL.
+  expect(new URL(page.url()).searchParams.get("sort")).toBeNull();
+});
+
+test("the continue-reading shelf lists in-progress books and resumes them", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  // Nothing in progress on a fresh context: no shelf.
+  await expect(page.locator(".shelf")).toHaveCount(0);
+
+  // Read part of a real book, then return to the catalog.
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(
+      async () =>
+        (await progressEntry(page, epubHost.record.uuid))?.fraction ?? -1,
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        (await progressEntry(page, epubHost.record.uuid))?.fraction ?? 2,
+    )
+    .toBeLessThan(1);
+  const stored = await progressEntry(page, epubHost.record.uuid);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await readerState(page))?.state ?? "closed")
+    .toBe("closed");
+
+  // The search from openThroughUi is still active — the shelf only
+  // shows on the unfiltered view.
+  await expect(page.locator(".shelf")).toHaveCount(0);
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  const shelf = page.locator(".shelf");
+  await expect(shelf).toBeVisible();
+  const item = shelf.locator(".shelf-item");
+  await expect(item).toHaveCount(1);
+  await expect(item.locator(".shelf-title")).toHaveText(epubHost.record.title);
+  await expect(item.locator(".pbar > div")).toHaveAttribute(
+    "style",
+    /width:\s*\d+%/,
+  );
+
+  // Any active facet or search hides the shelf.
+  await page.fill("input.search", epubHost.record.title);
+  await page.waitForTimeout(300);
+  await expect(page.locator(".shelf")).toHaveCount(0);
+  await page.fill("input.search", "");
+  await page.waitForTimeout(300);
+  await expect(page.locator(".shelf")).toBeVisible();
+
+  // Clicking the shelf item opens the reader at the stored position,
+  // with the #read hash addressed.
+  await item.click();
+  await waitForReaderOpen(page);
+  await expect
+    .poll(async () => (await readerState(page))?.location?.cfi)
+    .toBe(stored?.cfi);
+  await expect
+    .poll(async () => page.url())
+    .toContain(`#read/${epubHost.record.uuid}`);
 });
 
 test("the db-error banner appears on a failed load and retry recovers", async ({
