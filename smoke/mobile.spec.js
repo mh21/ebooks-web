@@ -3,6 +3,7 @@
 
 import {
   epubHost,
+  gridReady,
   expect,
   readerState,
   routeFixture,
@@ -21,7 +22,7 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
 }) => {
   await routeFixture(page, epubHost);
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
 
   // The viewport meta carries viewport-fit=cover, the safe-area
   // requirement (insets resolve to 0 without device emulation).

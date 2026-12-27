@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   biggestRenderable,
   epubHost,
+  gridReady,
   expect,
   openThroughUi,
   progressEntry,
@@ -49,14 +50,14 @@ test("an EPUB opens with progress advancing", async ({ page }) => {
 
 test("aborting mid-download cancels the fetch cleanly", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
   // Throttle the wire so the biggest book's download is observable
   // and cancelable mid-flight.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.enable");
   await cdp.send("Network.emulateNetworkConditions", {
     offline: false,
-    downloadThroughput: 256 * 1024, // 32 KB/s
+    downloadThroughput: 256 * 1024, // 256 KB/s
     uploadThroughput: 256 * 1024,
     latency: 20,
   });
@@ -143,7 +144,7 @@ test("reopening resumes the stored CFI exactly", async ({ page }) => {
 
 test("a stale stored CFI resets the book to unread", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
   // A CFI pointing at a section that does not exist: the book has
   // changed under the stored position, so it must not resume.
   const injectedAt = await page.evaluate(
@@ -162,12 +163,17 @@ test("a stale stored CFI resets the book to unread", async ({ page }) => {
   );
   await openThroughUi(page, epubHost.record);
   await waitForReaderOpen(page);
-  // The stale entry was replaced by a fresh relocate, not resumed.
+  // A fresh relocate replaced the stale entry: a real CFI, written
+  // at/after the injection, distinct from the injected one. Polling
+  // for the positive shape avoids racing the transient null window
+  // between removeProgress and the fresh write.
   await expect
-    .poll(async () => (await progressEntry(page, epubHost.record.uuid))?.cfi)
-    .not.toBe("epubcfi(/9999!/4/2,/1:0)");
+    .poll(
+      async () => (await progressEntry(page, epubHost.record.uuid))?.cfi ?? "",
+    )
+    .toMatch(/^epubcfi\(/);
   const fresh = await progressEntry(page, epubHost.record.uuid);
-  expect(fresh?.cfi).toMatch(/^epubcfi\(/);
+  expect(fresh?.cfi).not.toBe("epubcfi(/9999!/4/2,/1:0)");
   expect(fresh?.updatedAt ?? 0).toBeGreaterThanOrEqual(injectedAt);
 });
 
@@ -175,7 +181,7 @@ test("a book that fails to open shows the error state with a download fallback",
   page,
 }) => {
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
   const body = readFileSync(
     fileURLToPath(new URL("./fixtures/epub-test.epub", import.meta.url)),
   );
@@ -241,5 +247,63 @@ test("the fullscreen control is absent where unsupported", async ({ page }) => {
   ).toHaveCount(0);
   // The `f` shortcut does nothing without the API; the reader stays up.
   await page.keyboard.press("f");
+  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+});
+
+test("closing during the open flow and reopening works", async ({ page }) => {
+  await page.goto("/");
+  await gridReady(page);
+  // Open the fixture book and cancel while the overlay is up — the
+  // teardown races whichever phase (download or parse) is current.
+  await openThroughUi(page, epubHost.record);
+  const overlay = page.locator("reader-dialog .overlay");
+  await expect(overlay).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await readerState(page))?.state ?? "closed")
+    .toBe("closed");
+  await expect(overlay).toHaveCount(0);
+  // Reopen the same book: the dialog fully recovers, no wedge, no
+  // error state from the aborted first attempt.
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await expect(page.locator("reader-dialog .toolbar.top")).toBeVisible();
+  await expect
+    .poll(async () => (await readerState(page))?.location?.fraction ?? -1)
+    .toBeGreaterThanOrEqual(0);
+  expect(await progressEntry(page, epubHost.record.uuid)).not.toBeNull();
+});
+
+test("external links honor the page's scheme allowlist", async ({ page }) => {
+  await page.goto("/");
+  await openThroughUi(page, epubHost.record);
+  await waitForReaderOpen(page);
+  await expect
+    .poll(() => page.frames().filter((f) => f.url().startsWith("blob:")).length)
+    .toBeGreaterThan(0);
+  const contentFrame = page
+    .frames()
+    .find((frame) => frame.url().startsWith("blob:"));
+  expect(contentFrame).toBeTruthy();
+  const before = page.url();
+
+  // http(s) opens in a new tab, not by navigating the reader.
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup"),
+    contentFrame.getByRole("link", { name: "example.com" }).click(),
+  ]);
+  await expect.poll(() => popup.url()).toContain("example.com");
+
+  // javascript: (and data:) never reach globalThis.open: no popup,
+  // no navigation, the reader untouched.
+  const popups = [];
+  const onPopup = (p) => popups.push(p);
+  page.on("popup", onPopup);
+  await contentFrame.getByRole("link", { name: "data:text/html" }).click();
+  await contentFrame.getByRole("link", { name: "alert()" }).click();
+  await page.waitForTimeout(1000);
+  page.off("popup", onPopup);
+  expect(popups).toHaveLength(0);
+  expect(page.url()).toBe(before);
   await expect.poll(async () => (await readerState(page))?.state).toBe("open");
 });

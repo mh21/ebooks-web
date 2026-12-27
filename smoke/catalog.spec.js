@@ -2,7 +2,7 @@
 // the grid count matches, search filters, and the db-error banner
 // appears with a working retry.
 
-import { expect, records, searchCount, test } from "./helpers.js";
+import { expect, gridReady, records, searchCount, test } from "./helpers.js";
 
 test("boots under the CSP with no violations", async ({ page }) => {
   const problems = [];
@@ -11,8 +11,33 @@ test("boots under the CSP with no violations", async ({ page }) => {
   });
   page.on("pageerror", (error) => problems.push(String(error)));
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
-  expect(problems.filter((text) => !text.includes("sandbox"))).toEqual([]);
+  await gridReady(page);
+  // Filter exactly foliate's known iframe-sandbox advisory (it
+  // always pairs allow-scripts with allow-same-origin by design);
+  // anything else — including a real sandbox violation — fails.
+  expect(
+    problems.filter(
+      (text) => !text.includes("allow-scripts and allow-same-origin"),
+    ),
+  ).toEqual([]);
+});
+
+test("keyboard activation opens the detail drawer from a card", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const card = page.locator(".card").first();
+  await card.focus();
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".drawer")).toBeVisible();
+  await expect(page.locator(".drawer h2")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drawer")).toBeHidden();
+  await page.locator(".card").first().focus();
+  await page.keyboard.press(" ");
+  await expect(page.locator(".drawer")).toBeVisible();
 });
 
 test("db loads and the grid shows every book", async ({ page }) => {
@@ -24,7 +49,7 @@ test("db loads and the grid shows every book", async ({ page }) => {
 
 test("search filters the grid", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
   // An author present in the library: filter by surname and compare
   // against the db-derived count.
   const author = records.find((r) => r.authors.length > 0).authors[0];
@@ -53,5 +78,5 @@ test("the db-error banner appears on a failed load and retry recovers", async ({
   await page.unroute("**/metadata.db");
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(banner).toHaveCount(0);
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
 });

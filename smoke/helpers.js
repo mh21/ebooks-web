@@ -17,7 +17,8 @@ import { bookUrl, buildRecords, normalizeSearch } from "../query.js";
 
 export const LIBRARY =
   process.env.EBOOKS_LIBRARY ?? "/home/mh21/Documents/Ebooks";
-export const BASE = "http://localhost:8931";
+// Must match playwright.config.js: EBOOKS_PORT overrides both.
+export const BASE = `http://localhost:${Number(process.env.EBOOKS_PORT ?? 8931)}`;
 
 const SQL = await initSqlJs();
 export const records = buildRecords(
@@ -186,7 +187,7 @@ export function readerState(page) {
  */
 export async function openThroughUi(page, record, format) {
   await page.fill("input.search", record.title);
-  await expect(page.locator(".card")).toHaveCount(1);
+  await expect(page.locator(".card")).toHaveCount(1, { timeout: 30_000 });
   await page.locator(".card").first().click();
   await expect(page.locator(".drawer")).toBeVisible();
   const label = format ? `Read ${format}` : "Read";
@@ -199,7 +200,21 @@ export async function openThroughUi(page, record, format) {
 
 /** Wait for the reader dialog to reach its open state. */
 export async function waitForReaderOpen(page) {
-  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
+  await expect
+    .poll(async () => (await readerState(page))?.state, { timeout: 60_000 })
+    .toBe("open");
+}
+
+/**
+ * Wait for the grid to appear after a goto — the CDN module graph
+ * plus the db fetch can take several seconds in a fresh context, so
+ * initial-load assertions never use the 5 s default.
+ * @param {import("@playwright/test").Page} page
+ */
+export async function gridReady(page) {
+  await expect(page.locator(".card").first()).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 // An auto fixture, not a beforeEach hook: module-scope hooks attach

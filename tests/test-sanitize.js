@@ -84,6 +84,20 @@ test("dangerous elements drop with their content", () => {
   assert.equal(sanitize("<svg><circle/></svg>t"), "t");
 });
 
+test("svg and mathml foreign content drops with its script source", () => {
+  // SVG/MathML elements report lowercase tag names in HTML documents;
+  // the sanitizer must drop them with content, not unwrap them.
+  assert.equal(sanitize("<svg><script>alert(1)</script></svg>after"), "after");
+  assert.equal(
+    sanitize("<math><script>alert(1)</script></math>after"),
+    "after",
+  );
+  assert.equal(
+    sanitize("<svg><foreignObject><p>kept</p></foreignObject></svg>t"),
+    "t",
+  );
+});
+
 test("benign wrappers unwrap, keeping their text", () => {
   assert.equal(sanitize("<div><p>t</p></div>"), "<p>t</p>");
   assert.equal(sanitize("<span>text</span>"), "text");

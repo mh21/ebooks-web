@@ -44,6 +44,8 @@ type FoliateSearchResult =
 interface FoliateViewEventMap {
   relocate: CustomEvent<FoliateLocation>;
   load: CustomEvent<{ doc: Document; index: number }>;
+  /** Cancelable; the default calls globalThis.open with the raw href. */
+  "external-link": CustomEvent<{ a: HTMLAnchorElement; href_: string }>;
 }
 
 /** A resolved navigation target; undefined when the target is stale. */

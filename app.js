@@ -54,10 +54,18 @@ const THEME_ORDER = /** @type {("auto" | "light" | "dark")[]} */ ([
 
 /** @returns {"auto" | "light" | "dark"} */
 function storedTheme() {
-  const value = localStorage.getItem(THEME_KEY);
-  return THEME_ORDER.includes(/** @type {"auto" | "light" | "dark"} */ (value))
-    ? /** @type {"auto" | "light" | "dark"} */ (value)
-    : "auto";
+  // A context with storage blocked throws on access; auto is the
+  // safe default (this runs at module load).
+  try {
+    const value = localStorage.getItem(THEME_KEY);
+    return THEME_ORDER.includes(
+      /** @type {"auto" | "light" | "dark"} */ (value),
+    )
+      ? /** @type {"auto" | "light" | "dark"} */ (value)
+      : "auto";
+  } catch {
+    return "auto";
+  }
 }
 
 /** @returns {"light" | "dark"} */
@@ -115,7 +123,9 @@ function writeProgress(uuid, cfi, fraction) {
     );
   } catch {
     // Private-mode quota errors drop the position; reading still works.
+    return;
   }
+  pruneProgress();
 }
 
 /**
@@ -151,18 +161,29 @@ function writePrefs(prefs) {
   }
 }
 
-/** Drop progress entries beyond the newest PROGRESS_MAX, by updatedAt. */
+/**
+ * Drop progress entries beyond the newest PROGRESS_MAX, by
+ * updatedAt, and purge malformed entries readProgress cannot parse
+ * (they would otherwise accumulate past the cap forever).
+ * @returns {void}
+ */
 function pruneProgress() {
   /** @type {{key: string, updatedAt: number}[]} */
   const entries = [];
+  /** @type {string[]} */
+  const malformed = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key?.startsWith(PROGRESS_PREFIX)) continue;
     const entry = readProgress(key.slice(PROGRESS_PREFIX.length));
     if (entry) entries.push({ key, updatedAt: entry.updatedAt });
+    else malformed.push(key);
   }
   entries.sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const { key } of entries.slice(PROGRESS_MAX))
+  for (const key of [
+    ...entries.slice(PROGRESS_MAX).map((entry) => entry.key),
+    ...malformed,
+  ])
     localStorage.removeItem(key);
 }
 
@@ -276,7 +297,10 @@ class BookDrawer extends LitElement {
   updated(changed) {
     if (!changed.has("blurb")) return;
     const el = this.renderRoot.querySelector(".blurb");
-    if (el) el.innerHTML = this.blurb ?? "";
+    if (!el) return;
+    // SAFETY: sanitizeBlurb output only — never assign anything else
+    // to this element's innerHTML.
+    el.innerHTML = this.blurb ?? "";
   }
 
   render() {
@@ -497,7 +521,7 @@ class BookDrawer extends LitElement {
       margin: 1rem 0;
     }
     .tag {
-      min-block-size: 32px;
+      min-block-size: 44px;
       padding: 0 0.7rem;
       border: 1px solid var(--border);
       border-radius: 999px;
@@ -606,9 +630,12 @@ class PdfFallback extends LitElement {
     this.pageCount = 0;
     this.error = /** @type {string | null} */ (null);
     this.rendering = false;
+    this.painted = false;
     this.#doc = null;
     this.#zoom = /** @type {ZoomMode} */ ("fit-width");
     this.#renderToken = 0;
+    this.#task = null;
+    this.#painting = Promise.resolve();
   }
 
   #doc =
@@ -617,6 +644,9 @@ class PdfFallback extends LitElement {
     );
   #zoom;
   #renderToken;
+  #task = /** @type {{cancel: () => void} | null} */ (null);
+  #painting = Promise.resolve();
+  painted = false;
 
   async connectedCallback() {
     super.connectedCallback();
@@ -669,13 +699,59 @@ class PdfFallback extends LitElement {
     );
   }
 
+  /**
+   * @param {unknown} error
+   * @returns {boolean}
+   */
+  #isCancel(error) {
+    return (
+      error instanceof Error &&
+      (error.name === "RenderingCancelledException" ||
+        /cancel/i.test(error.message))
+    );
+  }
+
+  /**
+   * Serialize paints: cancel the in-flight RenderTask and queue the
+   * new paint behind the old one's settlement, so two renders can
+   * never hit "Cannot use the same canvas during multiple render()
+   * operations".
+   */
   async #render() {
     const doc = this.#doc;
     if (!doc || !this.file) return;
     const token = ++this.#renderToken;
+    this.#task?.cancel();
+    const run = this.#painting.then(() => this.#paintPage(token));
+    this.#painting = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    await run;
+  }
+
+  /**
+   * @param {number} token
+   */
+  async #paintPage(token) {
+    if (token !== this.#renderToken) return;
     try {
-      const pdfPage = await doc.getPage(this.page);
+      const pdfPage = await /** @type {any} */ (this.#doc).getPage(this.page);
       if (token !== this.#renderToken) return;
+      // The canvas/wrap exist only in the non-error render branch;
+      // the first paint (or a paint racing an error swap) must wait
+      // for the DOM.
+      let canvas = /** @type {HTMLCanvasElement | null} */ (
+        this.renderRoot.querySelector("canvas")
+      );
+      if (!canvas) {
+        await this.updateComplete;
+        if (token !== this.#renderToken) return;
+        canvas = /** @type {HTMLCanvasElement | null} */ (
+          this.renderRoot.querySelector("canvas")
+        );
+        if (!canvas) return;
+      }
       const wrap = this.renderRoot.querySelector(".canvas-wrap");
       const base = pdfPage.getViewport({ scale: 1 });
       const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
@@ -688,23 +764,27 @@ class PdfFallback extends LitElement {
             : this.#zoom;
       const ratio = window.devicePixelRatio || 1;
       const viewport = pdfPage.getViewport({ scale: zoom * ratio });
-      const canvas = /** @type {HTMLCanvasElement} */ (
-        this.renderRoot.querySelector("canvas")
-      );
       canvas.width = viewport.width;
       canvas.height = viewport.height;
       canvas.style.width = `${viewport.width / ratio}px`;
       canvas.style.height = `${viewport.height / ratio}px`;
       this.rendering = true;
-      await pdfPage.render({
+      const task = pdfPage.render({
         canvasContext: /** @type {CanvasRenderingContext2D} */ (
           canvas.getContext("2d")
         ),
         viewport,
-      }).promise;
-      if (token === this.#renderToken) this.rendering = false;
+      });
+      this.#task = task;
+      await task.promise;
+      if (token === this.#renderToken) {
+        this.rendering = false;
+        this.painted = true;
+      }
     } catch (error) {
-      if (token === this.#renderToken) this.#fail(error);
+      // A superseded paint's cancellation is expected, not an error.
+      if (token === this.#renderToken && !this.#isCancel(error))
+        this.#fail(error);
     }
   }
 
@@ -889,6 +969,7 @@ class ReaderDialog extends LitElement {
   #hideTimer;
   #columnsTouched;
   #searchTimer;
+  #generation = 0;
   #narrowQuery = matchMedia("(max-width: 699px)");
   #coarseQuery = matchMedia("(pointer: coarse)");
 
@@ -921,7 +1002,13 @@ class ReaderDialog extends LitElement {
    * @param {FormatEntry} entry
    */
   async open(record, entry) {
+    // Generation token: every close/supersede bumps it, and each
+    // stage of this open bails once it no longer matches — a stale
+    // fetch or init must neither resurrect state nor surface as a
+    // real error. The teardown for a replaced open runs before the
+    // token capture so this open's token survives it.
     if (this.state === "loading" || this.state === "open") this.#teardown();
+    const token = ++this.#generation;
     this.#target = { record, entry };
     this.#controller = new AbortController();
     this.state = "loading";
@@ -937,10 +1024,15 @@ class ReaderDialog extends LitElement {
     this.zoomMode = "fit-width";
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
-      this.#file = await this.#fetchBook(bookUrl(record, entry), entry);
+      this.#file = await this.#fetchBook(bookUrl(record, entry), entry, token);
+      if (token !== this.#generation) return;
       this.phase = "parse";
-      await this.#openView();
+      await this.#openView(token);
+      if (token !== this.#generation) return;
     } catch (error) {
+      // A superseded open belongs to whatever replaced it — teardown
+      // already shaped the dialog's state.
+      if (token !== this.#generation) return;
       if (this.#isAbort(error)) return;
       // PDFs get a second chance on the vendored pdf.js pager.
       if (entry.format === "PDF" && this.#file) {
@@ -963,12 +1055,11 @@ class ReaderDialog extends LitElement {
 
   #teardown() {
     if (this.state === "closed") return;
+    this.#generation++;
     this.#releaseWakeLock();
     this.#controller?.abort();
     this.#controller = null;
-    this.#view?.close();
-    this.#view?.remove();
-    this.#view = null;
+    this.#teardownViewOnly();
     this.#file = null;
     this.#target = null;
     this.#toc = [];
@@ -980,14 +1071,18 @@ class ReaderDialog extends LitElement {
 
   /**
    * Fetch the book with byte progress; the signal belongs to the
-   * dialog's AbortController.
+   * dialog's AbortController, and the generation token stops the
+   * progress loop once a superseding close replaces this open.
    * @param {string} url
    * @param {FormatEntry} entry
+   * @param {number} token
    * @returns {Promise<File>}
    */
-  async #fetchBook(url, entry) {
+  async #fetchBook(url, entry, token) {
     const signal = this.#controller?.signal;
     const response = await fetch(url, { signal, cache: "no-cache" });
+    if (token !== this.#generation)
+      throw new DOMException("open superseded", "AbortError");
     if (!response.ok)
       throw new Error(`HTTP ${response.status} ${response.statusText}`);
     // entry.size is the db's on-disk size, so the bar also works under
@@ -1002,6 +1097,8 @@ class ReaderDialog extends LitElement {
       const reader = response.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
+        if (token !== this.#generation)
+          throw new DOMException("open superseded", "AbortError");
         if (done) break;
         if (!value) continue;
         chunks.push(value);
@@ -1016,18 +1113,23 @@ class ReaderDialog extends LitElement {
     return new File([blob], name);
   }
 
-  async #openView() {
+  /**
+   * @param {number} token
+   */
+  async #openView(token) {
     await import(FOLIATE_URL);
+    if (token !== this.#generation) return;
     const view = document.createElement("foliate-view");
     this.#view = view;
     view.addEventListener("relocate", this.#onRelocate);
     view.addEventListener("load", this.#onLoad);
-    this.state = "open";
+    view.addEventListener("external-link", this.#onExternalLink);
     await this.updateComplete;
     const stage = this.renderRoot.querySelector(".stage");
     stage?.append(view);
     try {
       await view.open(/** @type {File} */ (this.#file));
+      if (token !== this.#generation) return;
       this.fixed = view.isFixedLayout;
       this.#toc = view.book.toc ?? [];
       this.#applyLayout();
@@ -1050,15 +1152,19 @@ class ReaderDialog extends LitElement {
         } catch {
           resumed = false;
         }
+        if (token !== this.#generation) return;
       }
       if (!resumed) {
         if (stored) removeProgress(record.uuid);
         await view.init({});
+        if (token !== this.#generation) return;
       }
     } catch (error) {
       this.#teardownViewOnly();
       throw error;
     }
+    // The book is rendered: the parse spinner yields to the reader.
+    this.state = "open";
     this.#showChrome();
     this.#acquireWakeLock();
   }
@@ -1066,7 +1172,8 @@ class ReaderDialog extends LitElement {
   #teardownViewOnly() {
     // view.close() can itself throw when the renderer never finished
     // its first render (foliate's paginator destroy() assumes a
-    // rendered view); never let it mask the original error.
+    // rendered view); never let it mask the original error or wedge
+    // a teardown racing the parse phase.
     try {
       this.#view?.close();
     } catch (error) {
@@ -1465,12 +1572,41 @@ class ReaderDialog extends LitElement {
    * @returns {boolean}
    */
   #isAbort(error) {
+    // Classify by the signal this open actually used — a superseded
+    // open's AbortError is filtered by the generation token in
+    // open(), so this only catches a real signal abort (browser
+    // cancel) while the dialog still owns the open.
+    const signal = this.#controller?.signal;
     return (
-      this.#controller == null &&
+      (signal?.aborted ?? false) &&
       error instanceof DOMException &&
       error.name === "AbortError"
     );
   }
+
+  /**
+   * foliate's default external-link handling calls globalThis.open
+   * with whatever scheme the book wrote (its isExternal matches
+   * javascript:, data:, file:); the page owns the scheme policy.
+   * @param {CustomEvent<{a: HTMLAnchorElement, href_: string}>} event
+   */
+  #onExternalLink = (event) => {
+    event.preventDefault();
+    const href = event.detail.href_;
+    let url;
+    try {
+      url = new URL(href, location.href);
+    } catch {
+      return;
+    }
+    if (
+      url.protocol !== "http:" &&
+      url.protocol !== "https:" &&
+      url.protocol !== "mailto:"
+    )
+      return;
+    globalThis.open(url.href, "_blank", "noopener");
+  };
 
   /**
    * @param {FoliateTocItem[]} items
@@ -1558,12 +1694,7 @@ class ReaderDialog extends LitElement {
         <p class="loading-detail">${this.error}</p>
         ${
           record && entry
-            ? html`<a
-                class="primary"
-                href=${bookUrl(record, entry)}
-                download
-                @click=${() => {}}
-              >
+            ? html`<a class="primary" href=${bookUrl(record, entry)} download>
                 Download ${entry.format}
               </a>`
             : nothing
@@ -2212,6 +2343,7 @@ class ReaderDialog extends LitElement {
       inline-size: 100%;
       box-sizing: border-box;
       margin-block: 0.2rem;
+      min-block-size: 44px;
       padding: 0.5rem 0.6rem;
       border: 0;
       border-radius: 8px;
@@ -2322,6 +2454,11 @@ class CatalogApp extends LitElement {
   async #load() {
     this.dbState = "loading";
     this.dbError = null;
+    // A retry must not keep serving the previous catalog behind the
+    // loading/error state.
+    this.records = [];
+    this.facets = { authors: {}, series: {}, tags: {}, formats: {} };
+    this.progressMap = new Map();
     try {
       const initSqlJs = /** @type {typeof import("sql.js")} */ (
         (await import(SQL_JS_URL)).default
@@ -2458,7 +2595,6 @@ class CatalogApp extends LitElement {
     const card = event.currentTarget;
     if (!(card instanceof Element)) return;
     event.preventDefault();
-    card.querySelector?.("");
     const index = [
       ...(this.renderRoot.querySelectorAll(".card") ?? []),
     ].indexOf(card);
@@ -2501,6 +2637,7 @@ class CatalogApp extends LitElement {
   }
 
   #clearFilters() {
+    clearTimeout(this.#searchTimer);
     this.filters = { author: "", series: "", tag: "", format: "" };
     this.search = "";
     const input = /** @type {HTMLInputElement | null} */ (

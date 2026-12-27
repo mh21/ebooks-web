@@ -1,7 +1,10 @@
 import { defineConfig } from "@playwright/test";
 
 const LIBRARY = process.env.EBOOKS_LIBRARY ?? "/home/mh21/Documents/Ebooks";
-const PORT = 8931;
+// Overridable so concurrent runs (review panels, CI) never share a
+// server: EBOOKS_PORT picks the port for both the server and the
+// suite, and a stale server on the port is an error, not a reuse.
+const PORT = Number(process.env.EBOOKS_PORT ?? 8931);
 
 export default defineConfig({
   testDir: "./smoke",
@@ -14,7 +17,7 @@ export default defineConfig({
   webServer: {
     command: `python3 -m http.server ${PORT} --directory "${LIBRARY}"`,
     url: `http://localhost:${PORT}/`,
-    reuseExistingServer: true,
+    reuseExistingServer: false,
     stdout: "ignore",
     stderr: "ignore",
   },

@@ -225,8 +225,9 @@ export function buildRecords(db) {
     "SELECT book, format, name, uncompressed_size FROM data",
   )) {
     const record = records.get(book);
-    if (!record || format.startsWith(ORIGINAL_PREFIX)) continue;
+    if (!record) continue;
     const upper = format.toUpperCase();
+    if (upper.startsWith(ORIGINAL_PREFIX)) continue;
     record.formats.push({
       format: upper,
       name,
@@ -413,10 +414,14 @@ export function sanitizeBlurb(html, Parser) {
 function cleanElement(element) {
   for (const node of [...element.childNodes]) {
     if (node.nodeType === ELEMENT_NODE) {
+      // toUpperCase: SVG/MathML elements report lowercase tag names
+      // in HTML documents; without it the foreign-content drop and
+      // allowlist checks miss and script source unwraps into text.
       const child = /** @type {Element} */ (node);
-      if (DROP_WITH_CONTENT.has(child.tagName)) {
+      const tag = child.tagName.toUpperCase();
+      if (DROP_WITH_CONTENT.has(tag)) {
         child.remove();
-      } else if (ALLOWED_TAGS.has(child.tagName)) {
+      } else if (ALLOWED_TAGS.has(tag)) {
         cleanAttributes(child);
         cleanElement(child);
       } else {

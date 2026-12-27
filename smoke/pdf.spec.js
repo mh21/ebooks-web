@@ -4,6 +4,7 @@
 
 import {
   bookHref,
+  gridReady,
   expect,
   openThroughUi,
   readerState,
@@ -52,7 +53,7 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
 
 test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".card").first()).toBeVisible();
+  await gridReady(page);
   // Mount the fallback component directly with the smallest real
   // PDF: it must load the vendored pdf.js, paint a canvas, and page.
   const result = await page.evaluate(async (href) => {
@@ -71,10 +72,14 @@ test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
     };
     const indicator = () =>
       el.shadowRoot?.querySelector(".page-indicator")?.textContent ?? "";
-    const loaded = await waitFor(() => /of \d+/.test(indicator()) && !el.error);
+    // Wait for the first paint (not just the page count): concurrent
+    // renders would race the canvas otherwise.
+    const loaded = await waitFor(
+      () => /of \d+/.test(indicator()) && el.painted && !el.error,
+    );
     const first = indicator();
     el.next?.();
-    await waitFor(() => indicator() !== first);
+    await waitFor(() => indicator() !== first && el.painted);
     const second = indicator();
     el.setZoom?.("fit-page");
     await new Promise((resolve) => setTimeout(resolve, 1500));
