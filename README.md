@@ -38,6 +38,14 @@ the `<foliate-view>` surface at the pinned foliate-js commit (the
 upstream API is unstable, so the file changes with deliberate pin
 bumps).
 
+### Known dev-dependency advisories
+
+`npm audit` reports 3 high-severity advisories in `domutils`, a
+transitive dependency of linkedom (excessive CPU or stack use on
+deeply nested documents). They are dev-only: linkedom runs in the
+node test suite against trusted local input and ships in nothing that
+is deployed. Accepted as dev-only (2026-12-27).
+
 ## CDN pins (verified 2026-12-27)
 
 All runtime libraries load from `cdn.jsdelivr.net` — the single script

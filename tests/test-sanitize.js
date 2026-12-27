@@ -21,6 +21,9 @@ test('allowed tags survive with attributes stripped', () => {
         '<blockquote>q</blockquote><p>x<br>y</p><hr>')
     assert.equal(sanitize('<strong>s</strong> plain'), '<strong>s</strong> plain')
     assert.equal(sanitize('<ol><li>1</li></ol>'), '<ol><li>1</li></ol>')
+    assert.equal(sanitize('<p>A <i>quick</i> <b>brown</b> fox</p>'),
+        '<p>A <i>quick</i> <b>brown</b> fox</p>')
+    assert.equal(sanitize('<i class="x">kept</i>'), '<i>kept</i>')
 })
 
 test('a hrefs are limited to http, https, mailto', () => {
@@ -57,7 +60,6 @@ test('dangerous elements drop with their content', () => {
 test('benign wrappers unwrap, keeping their text', () => {
     assert.equal(sanitize('<div><p>t</p></div>'), '<p>t</p>')
     assert.equal(sanitize('<span>text</span>'), 'text')
-    assert.equal(sanitize('<i>italics</i>'), 'italics')
     assert.equal(sanitize('<table><tr><td>cell</td></tr></table>'), 'cell')
 })
 
@@ -72,7 +74,7 @@ test('nesting is handled recursively', () => {
         '<a href="https://x.example">link</a>')
     assert.equal(sanitize('<div><iframe src="x"></iframe>kept</div>'), 'kept')
     assert.equal(sanitize('<p><span><strong>a</strong><b>b</b></span></p>'),
-        '<p><strong>a</strong>b</p>')
+        '<p><strong>a</strong><b>b</b></p>')
 })
 
 test('plain text survives with entities escaped', () => {

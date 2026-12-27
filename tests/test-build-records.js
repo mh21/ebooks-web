@@ -258,6 +258,21 @@ test('languages follow item_order', () => {
     for (const record of records) assert.deepEqual(record.languages, grouped.get(record.id) ?? [])
 })
 
+test('authors follow books_authors_link order (calibre display order)', () => {
+    const ordered = sqlRows(`SELECT l.book AS book, a.name AS name FROM books_authors_link l
+        JOIN authors a ON a.id = l.author ORDER BY l.book, l.id`)
+    const grouped = new Map()
+    for (const { book, name } of ordered) {
+        grouped.set(book, [...(grouped.get(book) ?? []), name])
+    }
+    for (const record of records) assert.deepEqual(record.authors, grouped.get(record.id) ?? [])
+    const multi = records.filter(r => r.authors.length > 1)
+    assert.ok(multi.length > 0, 'library has multi-author books')
+    assert.ok(
+        multi.some(r => JSON.stringify(r.authors) !== JSON.stringify([...r.authors].sort())),
+        'link order differs from sorted order somewhere, so this test can detect a wrong order')
+})
+
 test('facets count distinct books per value', () => {
     for (const format of Object.keys(facets.formats)) {
         assert.equal(facets.formats[format],

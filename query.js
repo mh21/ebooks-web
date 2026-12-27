@@ -293,7 +293,7 @@ export function coverUrl(record) {
 }
 
 const ALLOWED_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL',
-    'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'BR', 'HR', 'A'])
+    'LI', 'EM', 'STRONG', 'I', 'B', 'BLOCKQUOTE', 'BR', 'HR', 'A'])
 const DROP_WITH_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED',
     'LINK', 'META', 'BASE', 'TITLE', 'SVG', 'MATH', 'NOSCRIPT', 'TEMPLATE',
     'TEXTAREA', 'APPLET', 'INPUT', 'BUTTON', 'SELECT', 'OPTION'])
