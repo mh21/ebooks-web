@@ -31,11 +31,22 @@ make lint       # eslint . (flat config)
 make fmt        # prettier --write . (defaults)
 make fmt-check  # prettier --check . — clean when formatting is current
 make smoke      # playwright test — serves the library, see below
+make example    # build the example library into example/ (gitignored)
 make deploy     # cp index.html, app.js, query.js into the library root (LIBRARY)
 make check-library  # calibre Check Library headlessly, read-only (see Deploy)
 ```
 
 Node ≥ 20 is required for the dev tooling (`node --test`).
+
+## Demo
+
+A live instance runs at
+[the GitHub Pages deployment](https://mh21.github.io/ebooks-web/) —
+the full application against a small example library built from
+public-domain Project Gutenberg books. No book content is committed:
+the committed manifest describes the shelf, and CI fetches the books
+at deploy time, reusing the previous deployment as its download
+cache so Project Gutenberg only ever sees the diff of the shelf.
 
 ### Environment
 

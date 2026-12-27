@@ -79,8 +79,7 @@ export const conjunctiveAuthor = (() => {
         stats.get(author)
       );
       if (record.series) entry.series.add(record.series);
-      for (const format of record.formats)
-        if (format.renderable) entry.formats.add(format.format);
+      for (const format of record.formats) entry.formats.add(format.format);
     }
   }
   const name = [...stats.entries()]
@@ -117,15 +116,16 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export async function routeAppFiles(page) {
   const serve = (file, contentType) => (route) =>
     route.fulfill({ contentType, body: readFileSync(join(root, file)) });
+  // Pathname-based: query strings and hashes (the URL-state tests)
+  // must still hit the working tree, not the library server.
   const files = /** @type {const} */ ([
-    ["index.html", "text/html"],
-    ["app.js", "text/javascript"],
-    ["query.js", "text/javascript"],
+    ["index.html", "text/html", "/"],
+    ["app.js", "text/javascript", "/app.js"],
+    ["query.js", "text/javascript", "/query.js"],
   ]);
-  for (const [file, contentType] of files) {
-    const url = file === "index.html" ? `${BASE}/` : `${BASE}/${file}`;
+  for (const [file, contentType, pathname] of files) {
     await page.route(
-      (requestUrl) => requestUrl.href === url,
+      (url) => url.origin === BASE && url.pathname === pathname,
       serve(file, contentType),
     );
   }

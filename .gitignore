@@ -2,3 +2,4 @@ node_modules/
 tests/metadata.db
 test-results/
 .envrc
+example/

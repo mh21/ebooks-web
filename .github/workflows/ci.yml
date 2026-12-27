@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the example library (the CI fixture)
+        run: |
+          python3 scripts/build_example_library.py \
+            --out example \
+            --from "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+      - name: Cache the Playwright browser
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install chromium --with-deps
+      - name: Run the gates against the example library
+        env:
+          EBOOKS_LIBRARY: ${{ github.workspace }}/example
+        run: |
+          cp "$EBOOKS_LIBRARY/metadata.db" tests/metadata.db
+          make test
+          make check
+          make lint
+          make fmt-check
+          make smoke
