@@ -3351,7 +3351,6 @@ class ReaderDialog extends LitElement {
               : nothing
           }
         </span>
-        <span class="pct">${pct}%</span>
         <button
           class="icon more-toggle"
           aria-label="More controls"
@@ -3723,7 +3722,6 @@ class ReaderDialog extends LitElement {
       white-space: nowrap;
       font-weight: 600;
     }
-    .pct,
     .position {
       color: var(--muted);
       white-space: nowrap;
@@ -4163,9 +4161,6 @@ class ReaderDialog extends LitElement {
       sit at the right edge, but paints nothing. */
       .toolbar .title {
         visibility: hidden;
-      }
-      .pct {
-        display: none;
       }
       .search-panel {
         inset-inline: 0;

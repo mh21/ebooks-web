@@ -45,9 +45,12 @@ test("a PDF opens on the pager with the page footer and a paint", async ({
     .toBe("single");
 
   // The position label rides the chrome bottom bar (one bar, one
-  // lifecycle - the pager's static duplicate is gone).
+  // lifecycle - the pager's static duplicate is gone). The top
+  // bar carries no position display at all (U49): the bottom bar
+  // is the sole one.
   const indicator = page.locator("reader-dialog .toolbar.bottom .position");
   await expect(indicator).toContainText(/Page 1 of \d+/);
+  await expect(page.locator("reader-dialog .pct")).toHaveCount(0);
 
   // The page actually paints (a blank render must fail even when the
   // structure looks right). The paint is asynchronous — the state
@@ -506,11 +509,11 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   }
   expect((await probe()).painted).toBe((await probe()).slots);
   expect((await probe()).painted).toBeGreaterThanOrEqual(3);
-  // The top-bar percentage tracks the fallback's page (the bottom
-  // bar is a foliate-mode fixture; the fallback carries its own
-  // pager indicator).
-  await wake();
-  await expect(page.locator("reader-dialog .pct")).toHaveText("100%");
+  // The bottom bar is the sole position display (U49): its label
+  // reports the fallback's page all the way to the end.
+  await expect
+    .poll(async () => (await probe()).indicator)
+    .toContain(`Page ${last} of ${last}`);
 
   // Search works in continuous mode through the fallback's own text
   // layer; a hit jumps the column back to its page.
