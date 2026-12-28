@@ -7,6 +7,7 @@ import {
   deepHit,
   epubHost,
   expect,
+  facetSelect,
   gridReady,
   newestFirst,
   openThroughUi,
@@ -98,34 +99,32 @@ test("facet options are conjunctive: other facets narrow each list", async ({
 }) => {
   await page.goto("/");
   await gridReady(page);
-  await page
-    .locator("select.facet")
-    .nth(0)
-    .selectOption(conjunctiveAuthor.name);
+  await facetSelect(page, "Author").selectOption(conjunctiveAuthor.name);
   await page.waitForTimeout(400);
-  const optionsOf = (index) =>
-    page.evaluate((i) => {
-      const selects = document
+  const optionsOf = (label) =>
+    page.evaluate((name) => {
+      const select = document
         .querySelector("catalog-app")
-        ?.shadowRoot?.querySelectorAll("select.facet");
-      const select = selects?.[i];
+        ?.shadowRoot?.querySelector(
+          `select.facet[aria-label="Filter by ${name}"]`,
+        );
       return select
         ? [...select.options].map((o) => o.value).filter(Boolean)
         : [];
-    }, index);
+    }, label);
 
   // With the author facet active, the series and format dropdowns
   // list exactly that author's values — an empty combination is
   // unreachable through the dropdowns.
-  const series = await optionsOf(1);
+  const series = await optionsOf("Series");
   expect(new Set(series)).toEqual(new Set([...conjunctiveAuthor.series]));
-  const formats = await optionsOf(3);
+  const formats = await optionsOf("Format");
   expect(new Set(formats)).toEqual(new Set([...conjunctiveAuthor.formats]));
 
   // Combining the author with one of their formats keeps the grid
   // exactly the author's books in that format.
   const format = [...conjunctiveAuthor.formats].sort()[0];
-  await page.locator("select.facet").nth(3).selectOption(format);
+  await facetSelect(page, "Format").selectOption(format);
   const expected = records.filter(
     (record) =>
       record.authors.includes(conjunctiveAuthor.name) &&
@@ -139,10 +138,7 @@ test("a conflicting search shows the empty state with a clear action", async ({
 }) => {
   await page.goto("/");
   await gridReady(page);
-  await page
-    .locator("select.facet")
-    .nth(0)
-    .selectOption(conjunctiveAuthor.name);
+  await facetSelect(page, "Author").selectOption(conjunctiveAuthor.name);
   await page.fill("input.search", "zzzqqqxxx");
   await page.waitForTimeout(400);
   await expect(page.locator(".card")).toHaveCount(0);

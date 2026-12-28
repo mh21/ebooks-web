@@ -306,6 +306,16 @@ export const plainIdentifierBook =
   ) ?? null;
 
 /**
+ * A facet dropdown by its aria name — position-independent, because
+ * the bar renders active facets first and nth() positions shift as
+ * filters come and go.
+ * @param {import("@playwright/test").Page} page
+ * @param {"Author" | "Series" | "Tag" | "Format" | "Language"} label
+ */
+export const facetSelect = (page, label) =>
+  page.locator(`select.facet[aria-label="Filter by ${label}"]`);
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

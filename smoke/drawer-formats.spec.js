@@ -21,6 +21,11 @@ const openDrawer = async (page, book) => {
   await page.goto("/");
   await gridReady(page);
   await page.fill("input.search", book.title);
+  // Let the search debounce settle the grid before clicking: a
+  // click dispatched mid-re-render can land at coordinates the
+  // reflowed grid no longer covers, and the drawer never opens
+  // (the recurring drawer-formats flake — root-caused here).
+  await page.waitForTimeout(400);
   await page.locator(".card", { hasText: book.title }).first().click();
   const drawer = page.locator(".drawer");
   await expect(drawer).toBeVisible();

@@ -205,7 +205,12 @@ Assertions, per the design board's testing tier 2:
 18. the scripted epub-test book's inline script does not execute —
     asserted via the CSP refusal in the console and by the marker
     div keeping its original text inside the blob iframe, on
-    both engines.
+    both engines;
+19. the facet bar renders active facets first, the clear ✕ exists
+    in the DOM only while a facet is active and stays pinned to
+    the visible end of an overflowing bar at both breakpoints,
+    and the wordmark collapses to an icon-only "Home" link on
+    mobile viewports (the full text stays on desktop).
 
 The scripted target is `smoke/fixtures/epub-test.epub`, committed
 from the CC0-licensed [johnfactotum/epub-test] repo (provenance in

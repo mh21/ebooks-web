@@ -4188,6 +4188,24 @@ class ReaderDialog extends LitElement {
 }
 
 /**
+ * The facet dropdowns: rest order, their select labels, and
+ * (languages only) the display-name mapper. `keyof` the filters
+ * record, so the bar template stays type-checked against it.
+ * @type {ReadonlyArray<{
+ *   key: "author" | "series" | "tag" | "format" | "lang",
+ *   label: string,
+ *   labelFn?: (value: string) => string,
+ * }>}
+ */
+const FACETS = [
+  { key: "author", label: "Author" },
+  { key: "series", label: "Series" },
+  { key: "tag", label: "Tag" },
+  { key: "format", label: "Format" },
+  { key: "lang", label: "Language", labelFn: langDisplayName },
+];
+
+/**
  * The application shell: db load with error banner and retry, search,
  * facets, sort, cover grid, drawer, and the reader dialog.
  */
@@ -4238,7 +4256,10 @@ class CatalogApp extends LitElement {
    * Firefox does not reflect a later-toggled option `selected`
    * attribute into the live select value (the app state and the
    * DOM control can diverge after a programmatic sort change);
-   * sync the control explicitly.
+   * sync the control explicitly. The facet bar needs the same
+   * sync: active-first reordering rewrites each select node's
+   * options positionally, so no user interaction ever set the
+   * live value the state now asks for.
    * @param {import("lit").PropertyValues} changed
    */
   updated(changed) {
@@ -4248,6 +4269,16 @@ class CatalogApp extends LitElement {
         this.renderRoot.querySelector("select.sort")
       );
       if (select && select.value !== this.sort) select.value = this.sort;
+    }
+    if (changed.has("filters")) {
+      for (const select of this.renderRoot.querySelectorAll("select.facet")) {
+        const control = /** @type {HTMLSelectElement} */ (select);
+        const facet = /** @type {keyof CatalogApp["filters"]} */ (
+          control.dataset.facet
+        );
+        if (control.value !== this.filters[facet])
+          control.value = this.filters[facet];
+      }
     }
   }
 
@@ -4843,14 +4874,28 @@ class CatalogApp extends LitElement {
     const list = this.#visible();
     const activeFilters = Object.values(this.filters).filter(Boolean).length;
     const themeMeta = THEME_META[this.theme];
+    // Active facets lead the bar, keeping their rest order among
+    // themselves: a live filter sits at the start, never scrolled
+    // off behind the inactive dropdowns.
+    const facets = [
+      ...FACETS.filter((f) => this.filters[f.key]),
+      ...FACETS.filter((f) => !this.filters[f.key]),
+    ];
     return html`
       <header class="header">
         <a
-          class="wordmark"
+          class="wordmark wordmark-text"
           href="/"
           @click=${this.#goHome}
           aria-label="Ebooks home"
           >Ebooks</a
+        >
+        <a
+          class="wordmark wordmark-icon"
+          href="/"
+          @click=${this.#goHome}
+          aria-label="Home"
+          >📚</a
         >
         <div class="search-wrap">
           <input
@@ -4900,15 +4945,13 @@ class CatalogApp extends LitElement {
         </button>
       </header>
       <div class="facets">
-        ${this.#facetSelect("author", "Author", this.#facetCounts("author"))}
-        ${this.#facetSelect("series", "Series", this.#facetCounts("series"))}
-        ${this.#facetSelect("tag", "Tag", this.#facetCounts("tag"))}
-        ${this.#facetSelect("format", "Format", this.#facetCounts("format"))}
-        ${this.#facetSelect(
-          "lang",
-          "Language",
-          this.#facetCounts("lang"),
-          langDisplayName,
+        ${facets.map((f) =>
+          this.#facetSelect(
+            f.key,
+            f.label,
+            this.#facetCounts(f.key),
+            f.labelFn,
+          ),
         )}
         <span class="count">
           ${countFormat.format(list.length)}
@@ -4921,7 +4964,7 @@ class CatalogApp extends LitElement {
           }
         </span>
         ${
-          activeFilters || this.search
+          activeFilters
             ? html`<button
                 class="clear"
                 @click=${this.#clearFilters}
@@ -5051,6 +5094,7 @@ class CatalogApp extends LitElement {
     return html`
       <select
         class="facet"
+        data-facet=${facet}
         aria-label="Filter by ${label}"
         @change=${(/** @type {Event} */ e) => this.#setFilter(facet, e)}
       >
@@ -5102,6 +5146,18 @@ class CatalogApp extends LitElement {
     .wordmark:focus-visible {
       color: var(--accent);
       outline-offset: 2px;
+    }
+    /* The compact mobile home glyph (aria-label "Home"); desktop
+    keeps the full text wordmark above. */
+    .wordmark-icon {
+      display: none;
+    }
+    /* Emoji glyphs ignore the color hover, so the icon anchor gets
+    a background tint instead. */
+    .wordmark-icon:hover,
+    .wordmark-icon:focus-visible {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+      border-radius: 10px;
     }
     .search-wrap {
       flex: 1;
@@ -5189,6 +5245,12 @@ class CatalogApp extends LitElement {
       background: var(--bg);
       color: var(--fg);
       cursor: pointer;
+      /* Pinned: on an overflowing bar the ✕ sticks to the visible
+      end (matching the bar's inline padding) instead of scrolling
+      away with the content; sticky stacking keeps it above the
+      dropdowns passing beneath its opaque background. */
+      position: sticky;
+      inset-inline-end: max(1rem, env(safe-area-inset-right));
     }
     .error-banner {
       margin: 1rem max(1rem, env(safe-area-inset-right)) 0
@@ -5391,6 +5453,21 @@ class CatalogApp extends LitElement {
       }
       .facet {
         max-inline-size: 45vw;
+      }
+      /* The wordmark collapses to the icon: the full text yields
+      its row-1 width to the sort and theme controls. */
+      .wordmark-text {
+        display: none;
+      }
+      .wordmark-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        min-block-size: 44px;
+        min-inline-size: 44px;
+        font-size: 1.3rem;
+        line-height: 1;
       }
     }
   `;

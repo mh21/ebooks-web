@@ -7,6 +7,7 @@ import {
   conjunctiveAuthor,
   epubHost,
   expect,
+  facetSelect,
   gridReady,
   readerState,
   records,
@@ -21,12 +22,9 @@ test("catalog state round-trips through the URL", async ({ page }) => {
   // combination is non-empty) plus a non-default sort.
   const surname = conjunctiveAuthor.name.split(" ").pop();
   await page.fill("input.search", surname);
-  await page
-    .locator("select.facet")
-    .nth(0)
-    .selectOption(conjunctiveAuthor.name);
+  await facetSelect(page, "Author").selectOption(conjunctiveAuthor.name);
   const oneFormat = [...conjunctiveAuthor.formats].sort()[0];
-  await page.locator("select.facet").nth(3).selectOption(oneFormat);
+  await facetSelect(page, "Format").selectOption(oneFormat);
   await page.locator("select.sort").selectOption("rating");
   await page.waitForTimeout(400);
   const url = new URL(page.url());

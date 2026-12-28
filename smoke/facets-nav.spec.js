@@ -6,6 +6,7 @@
 import {
   epubHost,
   expect,
+  facetSelect,
   gridReady,
   multiSeries,
   openThroughUi,
@@ -193,8 +194,7 @@ test("the language dropdown lists display names and filters conjunctively", asyn
 }) => {
   await page.goto("/");
   await gridReady(page);
-  const selects = page.locator("select.facet");
-  const languageSelect = selects.nth(4);
+  const languageSelect = facetSelect(page, "Language");
   const options = await languageSelect.evaluate((el) =>
     [...el.options].map((option) => ({
       value: option.value,
@@ -215,7 +215,7 @@ test("the language dropdown lists display names and filters conjunctively", asyn
   // Conjunctive: pick an author first, then the language options
   // narrow to that author's languages.
   const author = records[0].authors[0];
-  await selects.nth(0).selectOption(author);
+  await facetSelect(page, "Author").selectOption(author);
   await page.waitForTimeout(300);
   const narrowed = await languageSelect.evaluate((el) =>
     [...el.options]
@@ -275,11 +275,11 @@ test("home resets everything; back returns to the filtered view", async ({
   const author = records[0].authors[0];
   await page.fill("input.search", author);
   await page.waitForTimeout(400);
-  await page.locator("select.facet").nth(0).selectOption(author);
+  await facetSelect(page, "Author").selectOption(author);
   await page.waitForTimeout(300);
   await expect(page.locator(".card").first()).toBeVisible();
 
-  await page.locator("catalog-app .header a.wordmark").click();
+  await page.locator("catalog-app .header a.wordmark-text").click();
   await gridReady(page);
   await expect(page.locator(".card")).toHaveCount(records.length);
   expect(url(page).search).toBe("");
@@ -306,7 +306,7 @@ test("home closes an open drawer and resets", async ({ page }) => {
   await gridReady(page);
   await page.locator(".card").first().click();
   await expect(page.locator(".drawer")).toBeVisible();
-  await page.locator("catalog-app .header a.wordmark").click();
+  await page.locator("catalog-app .header a.wordmark-text").click();
   await expect(page.locator(".drawer")).toHaveCount(0);
   expect(url(page).search).toBe("");
   await expect(page.locator(".card")).toHaveCount(records.length);
@@ -324,7 +324,7 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
 
   // Author facet → series-grouped (U38): the author's series in
   // index order, their standalones by title after.
-  await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
+  await facetSelect(page, "Author").selectOption(seriesAuthor);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
   expect(await cardTitles(page)).toEqual(
@@ -333,7 +333,7 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
 
   // Adding a series facet keeps index order (the same comparator,
   // now over the single series — index becomes the effective key).
-  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await facetSelect(page, "Series").selectOption(seriesName);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
   const expectedSeries = records.filter(
@@ -344,27 +344,27 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
   );
 
   // Removing the series (author kept) stays series-grouped.
-  await page.locator("select.facet").nth(1).selectOption("");
+  await facetSelect(page, "Series").selectOption("");
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
 
   // Explicit sort survives facet changes.
   await page.locator("select.sort").selectOption("rating");
   await page.waitForTimeout(300);
-  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await facetSelect(page, "Series").selectOption(seriesName);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("rating");
 
   // Home resets everything — including the explicit flag. The
   // author facet now derives series-grouped (U38), so stripping
   // all facets reverts through series to date.
-  await page.locator("catalog-app .header a.wordmark").click();
+  await page.locator("catalog-app .header a.wordmark-text").click();
   await page.waitForTimeout(300);
 
-  await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
+  await facetSelect(page, "Author").selectOption(seriesAuthor);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
-  await page.locator("select.facet").nth(0).selectOption("");
+  await facetSelect(page, "Author").selectOption("");
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("date");
   await expect(page.locator(".card")).toHaveCount(records.length);
@@ -372,10 +372,10 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
   // A tag-then-series combination (series not first) → index order.
   const seriesTag = records.find((r) => r.series === seriesName).tags[0];
   if (seriesTag) {
-    await page.locator("select.facet").nth(2).selectOption(seriesTag);
+    await facetSelect(page, "Tag").selectOption(seriesTag);
     await page.waitForTimeout(300);
     await expect(page.locator("select.sort")).toHaveValue("title");
-    await page.locator("select.facet").nth(1).selectOption(seriesName);
+    await facetSelect(page, "Series").selectOption(seriesName);
     await page.waitForTimeout(300);
     await expect(page.locator("select.sort")).toHaveValue("series");
   }
@@ -454,7 +454,7 @@ test("metadata links navigate to a fresh context; dropdowns narrow", async ({
   // A searched + series-filtered state.
   await page.fill("input.search", seriesBook.title);
   await page.waitForTimeout(400);
-  await page.locator("select.facet").nth(1).selectOption(seriesName);
+  await facetSelect(page, "Series").selectOption(seriesName);
   await page.waitForTimeout(300);
   expect(url(page).searchParams.get("series")).toBe(seriesName);
   expect(url(page).searchParams.get("q")).toBe(seriesBook.title);
@@ -519,7 +519,7 @@ test("metadata links navigate to a fresh context; dropdowns narrow", async ({
     (r) => r.authors.includes(taggedAuthor) && r.series != null,
   );
   if (authorSeries) {
-    await page.locator("select.facet").nth(1).selectOption(authorSeries.series);
+    await facetSelect(page, "Series").selectOption(authorSeries.series);
     await page.waitForTimeout(300);
     const conjunctive = records.filter(
       (r) =>
@@ -550,7 +550,7 @@ test("author arrivals group series; the author sort nests them", async ({
   // Author-facet arrival: series-grouped (the U38 precedence).
   await page.goto("/");
   await gridReady(page);
-  await page.locator("select.facet").nth(0).selectOption(author);
+  await facetSelect(page, "Author").selectOption(author);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
   expect(await cardTitles(page)).toEqual(
@@ -574,7 +574,7 @@ test("author arrivals group series; the author sort nests them", async ({
   // The author sort on the unfiltered view: author blocks, each
   // internally series-grouped (author → series name, index →
   // title, standalones after).
-  await page.locator("select.facet").nth(0).selectOption("");
+  await facetSelect(page, "Author").selectOption("");
   await page.waitForTimeout(300);
   await page.locator("select.sort").selectOption("author");
   await page.waitForTimeout(300);
@@ -614,7 +614,7 @@ test("the search input's inline clear cancels the debounce and the URL", async (
   await expect(clear).toBeVisible();
   // An active facet survives the clear (search-scoped, not
   // clear-all).
-  await page.locator("select.facet").nth(0).selectOption(records[0].authors[0]);
+  await facetSelect(page, "Author").selectOption(records[0].authors[0]);
   await page.waitForTimeout(400);
   // Click: the input empties, the URL drops q, the grid stays
   // facet-filtered only, and no stale timer resurrects the query
@@ -631,4 +631,154 @@ test("the search input's inline clear cancels the debounce and the URL", async (
   expect(await page.locator("input.search").inputValue()).toBe("");
   // Absent again once empty.
   await expect(clear).toHaveCount(0);
+});
+
+test("the wordmark is icon-only on mobile and keeps home there", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+
+  // Desktop: the full text wordmark, unchanged.
+  const text = page.locator("catalog-app .header a.wordmark-text");
+  await expect(text).toBeVisible();
+  await expect(text).toHaveText("Ebooks");
+  await expect(text).toHaveAttribute("aria-label", "Ebooks home");
+  await expect(
+    page.locator("catalog-app .header a.wordmark-icon"),
+  ).toBeHidden();
+
+  // Mobile: the text yields to a compact icon — a real home link
+  // announced as "Home".
+  await page.setViewportSize({ width: 390, height: 844 });
+  const icon = page.locator("catalog-app .header a.wordmark-icon");
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveText("📚");
+  await expect(icon).toHaveAttribute("aria-label", "Home");
+  await expect(icon).toHaveAttribute("href", "/");
+  await expect(text).toBeHidden();
+
+  // The icon still goes home: a filtered view resets to the
+  // unfiltered catalog.
+  await facetSelect(page, "Author").selectOption(records[0].authors[0]);
+  await page.waitForTimeout(300);
+  await icon.click();
+  await gridReady(page);
+  expect(url(page).search).toBe("");
+  await expect(page.locator(".card")).toHaveCount(records.length);
+});
+
+test("active facets lead the bar; the facet clear is conditional", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const clear = page.locator(".facets .clear");
+  const labels = () =>
+    page
+      .locator(".facets select.facet")
+      .evaluateAll((selects) =>
+        selects.map((select) => select.getAttribute("aria-label")),
+      );
+  const restOrder = [
+    "Filter by Author",
+    "Filter by Series",
+    "Filter by Tag",
+    "Filter by Format",
+    "Filter by Language",
+  ];
+
+  // Unfiltered: rest order, and no clear control in the DOM at all.
+  expect(await labels()).toEqual(restOrder);
+  await expect(clear).toHaveCount(0);
+
+  // Search alone never summons it — the search input's own ✕ owns
+  // the query.
+  await page.fill("input.search", records[0].authors[0]);
+  await page.waitForTimeout(400);
+  await expect(clear).toHaveCount(0);
+  await page.fill("input.search", "");
+  await page.waitForTimeout(400);
+
+  // An active facet moves its dropdown to the front.
+  const carrier = records.find(
+    (record) => record.languages.length > 0 && record.formats.length > 0,
+  );
+  await facetSelect(page, "Format").selectOption(carrier.formats[0].format);
+  await page.waitForTimeout(300);
+  expect(await labels()).toEqual([
+    "Filter by Format",
+    ...restOrder.filter((label) => label !== "Filter by Format"),
+  ]);
+  await expect(clear).toBeVisible();
+
+  // A second active facet joins it; actives keep their rest order.
+  await facetSelect(page, "Language").selectOption(carrier.languages[0]);
+  await page.waitForTimeout(300);
+  expect(await labels()).toEqual([
+    "Filter by Format",
+    "Filter by Language",
+    "Filter by Author",
+    "Filter by Series",
+    "Filter by Tag",
+  ]);
+
+  // Clearing removes the control from the DOM again.
+  await clear.click();
+  await page.waitForTimeout(300);
+  await expect(clear).toHaveCount(0);
+  expect(await labels()).toEqual(restOrder);
+  expect(url(page).search).toBe("");
+});
+
+test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
+  await page.goto("/");
+  await gridReady(page);
+  const clear = page.locator(".facets .clear");
+  const bar = page.locator(".facets");
+  // Same book for both breakpoints, so the pair stays conjunctive.
+  const carrier = records.find(
+    (record) => record.languages.length > 0 && record.formats.length > 0,
+  );
+
+  // Measure both breakpoints first; skip only when neither
+  // overflows (a bar that fits pins nothing by construction).
+  /** @type {{width: number, clear: object|null, active: object|null}[]} */
+  const pinned = [];
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await facetSelect(page, "Format").selectOption(carrier.formats[0].format);
+    await page.waitForTimeout(300);
+    await expect(clear).toBeVisible();
+    const overflows = await bar.evaluate(
+      (el) => el.scrollWidth > el.clientWidth,
+    );
+    if (overflows) {
+      await bar.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
+      pinned.push({
+        width,
+        clear: await clear.boundingBox(),
+        active: await facetSelect(page, "Format").boundingBox(),
+      });
+    }
+    await clear.click();
+    await page.waitForTimeout(300);
+  }
+  test.skip(
+    pinned.length === 0,
+    "the facet bar fits every tested width against this library",
+  );
+
+  // Scrolled to the start: the active dropdown is fully in view…
+  for (const { width, clear: clearBox, active } of pinned) {
+    expect(active.x).toBeGreaterThanOrEqual(0);
+    expect(active.x + active.width).toBeLessThanOrEqual(width);
+    // …and the pinned ✕ never scrolled away — fully inside the
+    // viewport even at the bar's leftmost scroll.
+    expect(clearBox).not.toBeNull();
+    expect(clearBox.x).toBeGreaterThanOrEqual(0);
+    expect(clearBox.x + clearBox.width).toBeLessThanOrEqual(width);
+  }
 });
