@@ -120,8 +120,37 @@ for (const book of manifest.books) {
 
         // The paginator swaps its section iframes asynchronously —
         // probe every live blob frame; detached frames are skipped
-        // and the next pass re-queries.
+        // and the next pass re-queries. PDFs ride the pager: probe
+        // its canvas ink directly (canvas rasters carry no DOM text
+        // — the ink check is the render assertion).
         const readFrames = async () => {
+          if (fmt === "pdf") {
+            const inked = await page
+              .evaluate(() => {
+                const canvas =
+                  document
+                    .querySelector("catalog-app")
+                    ?.shadowRoot?.querySelector("reader-dialog")
+                    ?.shadowRoot?.querySelector("pdf-fallback")
+                    ?.shadowRoot?.querySelector("canvas") ?? null;
+                if (!canvas || !canvas.width) return -1;
+                const ctx = canvas.getContext("2d");
+                const data = ctx.getImageData(
+                  0,
+                  0,
+                  canvas.width,
+                  canvas.height,
+                ).data;
+                let inked = 0;
+                for (let p = 0; p < data.length; p += 40) {
+                  if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240)
+                    inked++;
+                }
+                return inked;
+              })
+              .catch(() => -1);
+            return [{ inked, text: "", textLayer: "", canvas: true }];
+          }
           const contents = [];
           for (const frame of page.frames()) {
             if (!frame.url().startsWith("blob:")) continue;
@@ -164,23 +193,25 @@ for (const book of manifest.books) {
 
         // The book's own title appears in the first sections (some
         // PG epubs open on a cover image first — page forward a few
-        // times looking for it).
+        // times looking for it). PDFs are canvas rasters: the ink
+        // assertion stands in for the title needle.
         let found = false;
         for (let turn = 0; turn < 5 && !found; turn++) {
           const contents = await readFrames();
           expect(contents.length).toBeGreaterThan(0);
           for (const content of contents) {
-            expect(
-              content.text.length + content.textLayer.length,
-            ).toBeGreaterThan(0);
-            if (fmt === "pdf") expect(content.inked).toBeGreaterThan(0);
+            if (content.canvas) {
+              expect(content.inked).toBeGreaterThan(0);
+            } else {
+              expect(
+                content.text.length + content.textLayer.length,
+              ).toBeGreaterThan(0);
+            }
+            if (fmt === "pdf" && !content.canvas)
+              expect(content.inked).toBeGreaterThan(0);
           }
           if (fmt === "pdf") {
-            found = contents.some(
-              (content) =>
-                content.textLayer.includes(needle) ||
-                content.text.includes(needle),
-            );
+            found = contents.some((content) => content.inked > 0);
           } else {
             found = contents.some((content) => content.text.includes(needle));
           }
@@ -189,9 +220,13 @@ for (const book of manifest.books) {
             await page.waitForTimeout(700);
           }
         }
-        expect(found, `title ${JSON.stringify(needle)} not rendered`).toBe(
-          true,
-        );
+        if (fmt !== "pdf") {
+          expect(found, `title ${JSON.stringify(needle)} not rendered`).toBe(
+            true,
+          );
+        } else {
+          expect(found, "the pdf page never painted").toBe(true);
+        }
         expect(
           problems.filter((p) => p.includes("Content Security Policy")),
           "no CSP violations during the open",

@@ -32,72 +32,66 @@ const pollFor = async (measure, { timeout = 20_000, interval = 150 } = {}) => {
   }
 };
 
-test("a PDF opens through the foliate adapter with zoom and page footer", async ({
+test("a PDF opens on the pager with the page footer and a paint", async ({
   page,
 }) => {
   await page.goto("/");
   await openThroughUi(page, smallestPdf.record, "PDF");
-  // state flips to "open" before view.open finishes; wait for the
-  // fixed-layout book to actually load.
+  // The one PDF engine: the pager, every mode.
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
   await expect
-    .poll(async () => (await readerState(page))?.fallback)
-    .toBe(false);
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("single");
 
-  // The footer is the app-rendered Page N of M from relocate.
-  const position = page.locator("reader-dialog .position");
-  await expect(position).toHaveText(/Page 1 of \d+/);
+  // The footer is the pager's Page N of M (compact on mobile, full in
+  // the bottom bar on desktop).
+  const indicator = page.locator("reader-dialog .page-indicator");
+  await expect(indicator).toContainText(/Page 1 of \d+/);
 
-  // The page actually paints: canvas ink and a non-empty text layer
-  // (a blank render must fail even when the structure looks right).
-  // The paint is asynchronous — the state flips before pdf.js lands
-  // the canvas — so the measurement polls its own condition (CI
-  // runners lose the fixed-wait race; local machines win it).
-  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
-  expect(frame).toBeTruthy();
-  const measurePaint = () =>
-    frame
-      .evaluate(() => {
-        const canvas = document.querySelector("canvas");
-        if (!canvas) return { inked: 0, text: "" };
-        const ctx = canvas.getContext("2d");
-        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        let inked = 0;
-        for (let p = 0; p < data.length; p += 40) {
-          if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
-        }
-        return {
-          inked,
-          text: document.querySelector(".textLayer")?.textContent ?? "",
-        };
-      })
-      .catch(() => ({ inked: 0, text: "" }));
+  // The page actually paints (a blank render must fail even when the
+  // structure looks right). The paint is asynchronous — the state
+  // flips before pdf.js lands the canvas — so the measurement polls
+  // its own condition (CI runners lose the fixed-wait race).
+  const ink = () =>
+    page.evaluate(() => {
+      const canvas =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector("canvas") ?? null;
+      if (!canvas || !canvas.width) return 0;
+      const ctx = canvas.getContext("2d");
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let inked = 0;
+      for (let p = 0; p < data.length; p += 40) {
+        if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
+      }
+      return inked;
+    });
   const painted = await pollFor(async () => {
-    const m = await measurePaint();
-    return m.inked > 0 && m.text.length > 0 ? m : null;
+    const n = await ink();
+    return n > 0 ? n : null;
   });
-  expect(painted.inked).toBeGreaterThan(0);
-  expect(painted.text.length).toBeGreaterThan(0);
+  expect(painted).toBeGreaterThan(0);
 
-  // Typography controls are hidden for fixed layout; zoom controls
-  // are wired through the fixed-layout renderer's zoom attribute.
+  // Typography controls are hidden for fixed layout; the zoom
+  // steppers and the layout controls are the toolbar.
   await expect(
     page.locator("reader-dialog .desktop-controls button", { hasText: "A−" }),
   ).toHaveCount(0);
+  await expect(
+    page.locator(
+      'reader-dialog .desktop-controls [aria-label="Two-page spread"]',
+    ),
+  ).toHaveCount(1);
 
-  // Desktop default: fit-page (the whole two-up spread at once). The
-  // ± steppers are the only zoom control — the fit buttons and any
-  // persistent zoom text are gone; the rung toast is the sole
-  // zoom-level display.
+  // Desktop default: fit-page. The ± steppers are the only zoom
+  // control; the rung toast is the sole zoom-level display.
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-page");
-  await expect(
-    page.locator('reader-dialog .desktop-controls [aria-label="Fit width"]'),
-  ).toHaveCount(0);
-  await expect(
-    page.locator('reader-dialog .desktop-controls [aria-label="Fit page"]'),
-  ).toHaveCount(0);
   await expect(page.locator("reader-dialog .zoom-value")).toHaveCount(0);
   const toast = page.locator("reader-dialog .zoom-toast");
   await expect(toast).toHaveAttribute("role", "status");
@@ -114,16 +108,7 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
 
   // Page turns advance the footer.
   await page.keyboard.press("ArrowRight");
-  await expect(position).toHaveText(/Page 2 of \d+/);
-
-  // The spread default: the second spread carries two pages side by
-  // side (the cover opens alone on the right).
-  await expect
-    .poll(
-      () =>
-        page.frames().filter((frame) => frame.url().startsWith("blob:")).length,
-    )
-    .toBe(2);
+  await expect(indicator).toContainText(/Page 2 of \d+/);
 });
 
 test("the zoom ladder walks, clamps, and announces each rung", async ({
@@ -214,21 +199,21 @@ test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
   await page.reload();
   await openThroughUi(page, smallestPdf.record, "PDF");
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
-  // The frame mounts and the canvas paints asynchronously after the
-  // state flips — re-find both inside the poll (CI runners lose the
-  // fixed-order race).
+  // The pager's canvas mounts asynchronously after the state flips
+  // — re-find it inside the poll (CI runners lose the fixed-order
+  // race).
   await expect
-    .poll(async () => {
-      const frame = page.frames().find((f) => f.url().startsWith("blob:"));
-      return frame
-        ? await frame
-            .evaluate(() => {
-              const canvas = document.querySelector("canvas");
-              return canvas ? getComputedStyle(canvas).filter : null;
-            })
-            .catch(() => null)
-        : null;
-    })
+    .poll(() =>
+      page.evaluate(() => {
+        const canvas =
+          document
+            .querySelector("catalog-app")
+            ?.shadowRoot?.querySelector("reader-dialog")
+            ?.shadowRoot?.querySelector("pdf-fallback")
+            ?.shadowRoot?.querySelector("canvas") ?? null;
+        return canvas ? getComputedStyle(canvas).filter : null;
+      }),
+    )
     .toContain("invert");
 });
 
@@ -279,7 +264,7 @@ test("the desktop reader's ℹ opens the detail sheet; Escape returns", async ({
   await expect.poll(async () => (await readerState(page))?.state).toBe("open");
 });
 
-test("single-page mode: one page at a time, fit-width fills the container", async ({
+test("single mode: one page at a time, fit-width fills the wrap; spread pairs pages", async ({
   page,
 }) => {
   const spreadBtn = page.locator(
@@ -288,68 +273,66 @@ test("single-page mode: one page at a time, fit-width fills the container", asyn
   const singleBtn = page.locator(
     'reader-dialog .desktop-controls [aria-label="Single page"]',
   );
-  const rendererSpread = () =>
+  const pagerCanvas = () =>
     page.evaluate(() => {
-      const view = document
-        .querySelector("catalog-app")
-        ?.shadowRoot?.querySelector("reader-dialog")
-        ?.shadowRoot?.querySelector("foliate-view");
-      return { spread: view?.renderer?.spread, width: view?.clientWidth ?? 0 };
+      const pager =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback") ?? null;
+      const wrap = pager?.shadowRoot?.querySelector(".canvas-wrap");
+      const canvas = pager?.shadowRoot?.querySelector("canvas");
+      return {
+        canvasWidth: canvas?.getBoundingClientRect().width ?? 0,
+        canvasCount: pager?.shadowRoot?.querySelectorAll("canvas").length ?? 0,
+        wrapWidth: wrap
+          ? wrap.clientWidth -
+            parseFloat(getComputedStyle(wrap).paddingLeft) -
+            parseFloat(getComputedStyle(wrap).paddingRight)
+          : 0,
+        wrapHeight: wrap
+          ? wrap.clientHeight -
+            parseFloat(getComputedStyle(wrap).paddingTop) -
+            parseFloat(getComputedStyle(wrap).paddingBottom)
+          : 0,
+        dx: wrap ? wrap.scrollWidth - wrap.clientWidth : -1,
+        dy: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+      };
     });
-  const blobFrames = () =>
-    page.frames().filter((frame) => frame.url().startsWith("blob:")).length;
   const section = async () =>
     (await readerState(page))?.location?.section?.current;
 
   await page.goto("/");
   await openThroughUi(page, smallestPdf.record, "PDF");
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  // The single-page default: exactly one canvas per page. The pager
+  // reports its first page when the load completes — paging before
+  // that no-ops (pageCount is still 0).
+  await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(1);
   await expect.poll(section).toBe(0);
-  await expect(spreadBtn).toHaveAttribute("aria-pressed", "true");
-
-  await singleBtn.click();
-  await expect
-    .poll(async () => (await readerState(page))?.layoutMode)
-    .toBe("single");
   await expect(singleBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(spreadBtn).toHaveAttribute("aria-pressed", "false");
-  // The renderer natively honors the rendition spread value.
-  expect((await rendererSpread()).spread).toBe("none");
-  // The position carries over; exactly one page renders.
-  await expect.poll(section).toBe(0);
-  await expect.poll(blobFrames).toBe(1);
 
-  // Page turns advance one page at a time — still a single page
-  // (the spread layout would show two).
+  // Page turns advance one page at a time — still a single page.
   await page.keyboard.press("ArrowRight");
   await expect.poll(section).toBe(1);
-  await expect.poll(blobFrames).toBe(1);
+  await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(1);
 
-  // fit-width fills the container with the single page: the canvas
-  // CSS width tracks the renderer width (one + step from the
-  // fit-page default lands on the fit-width rung). The pdf.js
-  // re-render is asynchronous — the zoomMode poll passes on the
-  // state — so the width measurement polls its own condition.
+  // fit-width fills the wrap with the single page (one + step from
+  // the fit-page default). The pdf.js re-render is asynchronous —
+  // the zoomMode poll passes on the state — so the width
+  // measurement polls its own condition.
   await page
     .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
-  const canvasWidth = await pollFor(async () => {
-    const liveFrame = page.frames().find((f) => f.url().startsWith("blob:"));
-    if (!liveFrame) return null;
-    const width = await liveFrame
-      .evaluate(
-        () =>
-          document.querySelector("canvas")?.getBoundingClientRect().width ?? 0,
-      )
-      .catch(() => 0);
-    return width > (await rendererSpread()).width - 8 ? width : null;
+  const filled = await pollFor(async () => {
+    const m = await pagerCanvas();
+    return m.canvasWidth > m.wrapWidth - 8 ? m : null;
   });
-  const rendererWidth = (await rendererSpread()).width;
-  expect(canvasWidth).toBeGreaterThan(rendererWidth - 8);
-  expect(canvasWidth).toBeLessThanOrEqual(rendererWidth + 2);
+  expect(filled.canvasWidth).toBeGreaterThan(filled.wrapWidth - 8);
+  expect(filled.canvasWidth).toBeLessThanOrEqual(filled.wrapWidth + 2);
 
   // Zoom steppers apply in single mode too.
   await page
@@ -357,15 +340,45 @@ test("single-page mode: one page at a time, fit-width fills the container", asyn
     .click();
   await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
 
-  // Back to spread: the rendition value is restored and the spread
-  // shows two pages again, position kept.
+  // Spread mode pairs adjacent pages: the cover alone, then 2–3 —
+  // and the footer reports the pair. The position carries over
+  // (page 2 lives in the pair's spread).
   await spreadBtn.click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
     .toBe("spread");
-  expect((await rendererSpread()).spread).toBeUndefined();
+  await expect(spreadBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(singleBtn).toHaveAttribute("aria-pressed", "false");
   await expect.poll(section).toBe(1);
-  await expect.poll(blobFrames).toBe(2);
+  await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(2);
+  await expect(page.locator("reader-dialog .page-indicator")).toContainText(
+    /2–3 of \d+/,
+  );
+
+  // Spread-boundary paging steps whole spreads (a third spread only
+  // exists when the book has more pages than the cover plus pair).
+  const total = (await readerState(page))?.location?.section?.total ?? 0;
+  if (total > 3) {
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(section).toBe(3);
+    await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(2);
+  }
+
+  // fit rungs are defined per arrangement: fit-page shows the whole
+  // spread at once (no scrollable delta on either axis).
+  for (let i = 0; i < 3; i++)
+    await page
+      .locator('reader-dialog .desktop-controls [aria-label="Zoom out"]')
+      .click();
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-page");
+  const fit = await pollFor(async () => {
+    const m = await pagerCanvas();
+    return m.dx === 0 && m.dy === 0 ? m : null;
+  });
+  expect(fit.dx).toBe(0);
+  expect(fit.dy).toBe(0);
 });
 
 test("continuous mode scrolls through lazily-painted pages", async ({
@@ -546,15 +559,16 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
 }) => {
   const dims = () =>
     page.evaluate(() => {
-      const view = document
-        .querySelector("catalog-app")
-        ?.shadowRoot?.querySelector("reader-dialog")
-        ?.shadowRoot?.querySelector("foliate-view");
-      const r = view?.renderer;
-      return r
+      const wrap =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
+      return wrap
         ? {
-            dx: r.scrollWidth - r.clientWidth,
-            dy: r.scrollHeight - r.clientHeight,
+            dx: wrap.scrollWidth - wrap.clientWidth,
+            dy: wrap.scrollHeight - wrap.clientHeight,
           }
         : null;
     });
@@ -569,13 +583,14 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
   // phantom scrollbar.
   await expect.poll(docOverflow).toBe("clip");
 
-  // Continuous → paginated: the pager column unmounts fully and the
-  // fresh renderer carries no scrollable residue at the fit-page
-  // default.
+  // Continuous → single: the column unmounts and the fresh canvas
+  // wrap carries no scrollable residue at the fit-page default.
   await page
     .locator('reader-dialog .desktop-controls [aria-label="Continuous scroll"]')
     .click();
-  await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("continuous");
   await page.evaluate(() => {
     const wrap = document
       .querySelector("catalog-app")
@@ -584,15 +599,6 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
       ?.shadowRoot?.querySelector(".scroll-wrap");
     if (wrap) wrap.scrollTop = wrap.scrollHeight;
   });
-  await page
-    .locator('reader-dialog .desktop-controls [aria-label="Two-page spread"]')
-    .click();
-  await expect.poll(async () => (await readerState(page))?.state).toBe("open");
-  await expect.poll(async () => (await dims())?.dy).toBe(0);
-  expect((await dims())?.dx).toBe(0);
-
-  // Single-page mode at fit-page: the exact fit — zero scrollable
-  // delta on either axis.
   await page
     .locator('reader-dialog .desktop-controls [aria-label="Single page"]')
     .click();
@@ -603,16 +609,16 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
   expect((await dims())?.dx).toBe(0);
 
   // fit-width: the page height overflows by design (real pan); the
-  // horizontal axis stays exact.
+  // horizontal axis stays exact. The repaint is asynchronous —
+  // poll for the overflow.
   await page
     .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
-  await page.waitForTimeout(300);
-  expect((await dims())?.dx).toBe(0);
-  expect((await dims())?.dy).toBeGreaterThan(0);
+  await expect.poll(async () => (await dims())?.dx).toBe(0);
+  await expect.poll(async () => (await dims())?.dy).toBeGreaterThan(0);
 
   // Closing restores the page.
   await page.keyboard.press("Escape");

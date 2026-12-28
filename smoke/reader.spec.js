@@ -27,18 +27,6 @@ test.beforeEach(async ({ page }) => {
   await routeFixture(page, epubHost);
 });
 
-// The epub-test fixture is the Chromium project's content: its
-// deliberately-pathological inline-handler attributes wedge the
-// pinned foliate's section round-trip in Firefox (a blob with a raw
-// < inside an attribute that Firefox's XML parser rejects; real
-// books open everywhere — reader-cross-engine.spec.js covers the
-// Firefox reader floor), and one test drives the CDP network
-// throttle, which only Chromium has.
-test.skip(
-  ({ browserName }) => browserName === "firefox",
-  "the epub-test fixture and CDP throttling are Chromium-only; real-book coverage lives in reader-cross-engine.spec.js",
-);
-
 test("an EPUB opens with progress advancing", async ({ page }) => {
   await page.goto("/");
   const headerBox = await page.locator("input.search").evaluate(() => {
@@ -101,6 +89,10 @@ test("an EPUB opens with progress advancing", async ({ page }) => {
 });
 
 test("aborting mid-download cancels the fetch cleanly", async ({ page }) => {
+  test.skip(
+    test.info().project.name === "firefox",
+    "the CDP network throttle is Chromium-only",
+  );
   await page.goto("/");
   await gridReady(page);
   // Throttle the wire so the biggest book's download is observable

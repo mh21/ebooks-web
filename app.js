@@ -50,6 +50,8 @@ const PROGRESS_MAX = 1000;
  * @typedef {object} ProgressEntry
  * @property {string} cfi
  * @property {number} fraction
+ * @property {number} [page] The 1-based page for PDFs (page-granular
+ * resume; the pager never carries a foliate CFI).
  * @property {number} updatedAt Epoch milliseconds of the last relocate.
  */
 
@@ -136,11 +138,18 @@ function removeProgress(uuid) {
  * @param {number} fraction
  * @returns {void}
  */
-function writeProgress(uuid, cfi, fraction) {
+/**
+ * Persist a reading position. PDFs pass a null CFI and their page.
+ * @param {string} uuid
+ * @param {string | null} cfi
+ * @param {number} fraction
+ * @param {number} [page]
+ */
+function writeProgress(uuid, cfi, fraction, page) {
   try {
     localStorage.setItem(
       PROGRESS_PREFIX + uuid,
-      JSON.stringify({ cfi, fraction, updatedAt: Date.now() }),
+      JSON.stringify({ cfi, fraction, page, updatedAt: Date.now() }),
     );
   } catch {
     // Private-mode quota errors drop the position; reading still works.
@@ -800,6 +809,7 @@ class PdfFallback extends LitElement {
     rendering: { state: true },
     mode: {},
     pages: { state: true },
+    outline: { state: true },
   };
 
   constructor() {
@@ -810,11 +820,13 @@ class PdfFallback extends LitElement {
     this.error = /** @type {string | null} */ (null);
     this.rendering = false;
     this.painted = false;
-    // "paged" renders one page at a time; "continuous" renders a
-    // lazily-painted scrolling column of all pages (the foliate
-    // fixed-layout renderer has no continuous mode).
-    this.mode = /** @type {"paged" | "continuous"} */ ("paged");
+    // "single" renders one page at a time; "spread" pairs adjacent
+    // pages (the cover alone, then 2–3, 4–5 — the open-book
+    // convention); "continuous" renders a lazily-painted scrolling
+    // column. The one PDF engine; EPUBs never reach this component.
+    this.mode = /** @type {"single" | "spread" | "continuous"} */ ("single");
     this.pages = /** @type {{width: number, height: number}[]} */ ([]);
+    this.outline = /** @type {FoliateTocItem[]} */ ([]);
     this.#doc = null;
     this.#zoom = /** @type {ZoomMode} */ ("fit-width");
     this.#renderToken = 0;
@@ -824,12 +836,17 @@ class PdfFallback extends LitElement {
     this.#paintedPages = new Set();
     this.#paintEpoch = 0;
     this.#pendingScroll = 0;
+    this.#startPage = 1;
+    this.#spreads = /** @type {number[][]} */ ([]);
   }
 
-  #doc =
-    /** @type {{numPages: number, getPage: (n: number) => Promise<any>} | null} */ (
-      null
-    );
+  #doc = /** @type {{
+      numPages: number,
+      getPage: (n: number) => Promise<any>,
+      getOutline: () => Promise<any[] | null>,
+      getDestination: (dest: unknown) => Promise<any>,
+      getPageIndex: (ref: unknown) => Promise<number>,
+    } | null} */ (null);
   #zoom;
   #renderToken;
   #task = /** @type {{cancel: () => void} | null} */ (null);
@@ -839,6 +856,8 @@ class PdfFallback extends LitElement {
   #paintedPages = new Set();
   #paintEpoch = 0;
   #pendingScroll = 0;
+  #startPage = 1;
+  #spreads = /** @type {number[][]} */ ([]);
 
   async connectedCallback() {
     super.connectedCallback();
@@ -852,17 +871,84 @@ class PdfFallback extends LitElement {
   }
 
   /**
+   * A layout-mode switch re-initializes the view around the page
+   * already showing — the mode is arrangement, the position is not.
+   * @param {import("lit").PropertyValues} changed
+   */
+  async updated(changed) {
+    super.updated(changed);
+    if (!changed.has("mode") || !this.#doc) return;
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#paintedPages.clear();
+    this.#painting = Promise.resolve();
+    this.#task?.cancel?.();
+    if (this.mode === "continuous") {
+      await this.updateComplete;
+      this.#initContinuous().catch((error) => this.#fail(error));
+    } else if (this.mode === "spread") {
+      await this.updateComplete;
+      this.#paintSpread();
+    } else {
+      await this.updateComplete;
+      this.#render();
+      this.#reportPage();
+    }
+  }
+
+  /**
+   * The open-book pairing: the cover alone, then adjacent pairs —
+   * mirroring the fxl renderer's grouping (2–3, 4–5 in 1-based
+   * display terms). Spread indices are 0-based over this table.
+   * @returns {number[][]}
+   */
+  get #spreadTable() {
+    if (this.#spreads.length) return this.#spreads;
+    const spreads = [];
+    for (let n = 0; n < this.pageCount; n++) {
+      if (n === 0) spreads.push([0]);
+      else if (spreads[spreads.length - 1].length === 1 && spreads.length > 1)
+        spreads[spreads.length - 1].push(n);
+      else spreads.push([n]);
+    }
+    this.#spreads = spreads;
+    return spreads;
+  }
+
+  /**
+   * The spread containing a 1-based page.
+   * @param {number} n
+   * @returns {number}
+   */
+  #spreadOf(n) {
+    return this.#spreadTable.findIndex(
+      (pages) => n - 1 >= pages[0] && n - 1 <= pages[pages.length - 1],
+    );
+  }
+
+  /**
    * @param {ZoomMode} mode
    */
   setZoom(mode) {
     this.#zoom = mode;
     if (this.mode === "continuous") this.#relayoutContinuous();
+    else if (this.mode === "spread") this.#paintSpread();
     else this.#render();
   }
 
   next() {
     if (this.mode === "continuous") {
       this.#scrollByPage(1);
+      return;
+    }
+    if (this.mode === "spread") {
+      const at = this.#spreadOf(this.page);
+      const next = this.#spreadTable[at + 1];
+      if (next) {
+        this.page = next[0] + 1;
+        this.#paintSpread();
+        this.#reportPage();
+      }
       return;
     }
     if (this.page < this.pageCount) {
@@ -875,6 +961,16 @@ class PdfFallback extends LitElement {
   prev() {
     if (this.mode === "continuous") {
       this.#scrollByPage(-1);
+      return;
+    }
+    if (this.mode === "spread") {
+      const at = this.#spreadOf(this.page);
+      const prev = this.#spreadTable[at - 1];
+      if (prev) {
+        this.page = prev[0] + 1;
+        this.#paintSpread();
+        this.#reportPage();
+      }
       return;
     }
     if (this.page > 1) {
@@ -900,11 +996,109 @@ class PdfFallback extends LitElement {
     } else this.#pendingScroll = n;
   }
 
+  /**
+   * The page label for the current arrangement: "4 of 24" or, in
+   * spread mode, the pair "4–5 of 24".
+   * @returns {string}
+   */
+  pageLabel() {
+    if (this.mode !== "spread") return "";
+    const at = this.#spreadOf(this.page);
+    const pages = this.#spreadTable[at] ?? [];
+    if (pages.length < 2) return `${pages[0] + 1}`;
+    return `${pages[0] + 1}–${pages[pages.length - 1] + 1}`;
+  }
+
   /** Tell the host which page is showing (it updates the position). */
   #reportPage() {
     this.dispatchEvent(
-      new CustomEvent("page", { detail: this.page, bubbles: true }),
+      new CustomEvent("page", {
+        detail: {
+          page: this.page,
+          label: this.pageLabel(),
+          total: this.pageCount,
+        },
+        bubbles: true,
+      }),
     );
+  }
+
+  /**
+   * Paint the current spread: one canvas per page, side by side,
+   * centered; the wrap scrolls both axes (safe center). The rung
+   * semantics apply to the arrangement — fit-width fills the
+   * container with the pair's combined width, fit-page shows the
+   * whole spread, numeric rungs magnify within it.
+   */
+  async #paintSpread() {
+    const doc = /** @type {any} */ (this.#doc);
+    if (!doc) return;
+    const at = Math.max(0, this.#spreadOf(this.page));
+    const indices = this.#spreadTable[at] ?? [];
+    const wrap = this.renderRoot?.querySelector(".spread-wrap");
+    if (!(wrap instanceof HTMLElement)) return;
+    for (const canvas of wrap.querySelectorAll("canvas")) canvas.remove();
+    const token = ++this.#renderToken;
+    this.#task?.cancel?.();
+    const wrapStyle = getComputedStyle(wrap);
+    const contentWidth = Math.max(
+      wrap.clientWidth -
+        parseFloat(wrapStyle.paddingLeft) -
+        parseFloat(wrapStyle.paddingRight),
+      1,
+    );
+    const contentHeight = Math.max(
+      wrap.clientHeight -
+        parseFloat(wrapStyle.paddingTop) -
+        parseFloat(wrapStyle.paddingBottom),
+      1,
+    );
+    const pairWidth = indices.reduce(
+      (sum, index) => sum + (this.pages[index]?.width ?? 0),
+      0,
+    );
+    const fitWidth = contentWidth / (pairWidth || 1);
+    const maxHeight = Math.max(
+      ...indices.map((index) => this.pages[index]?.height ?? 1),
+    );
+    const zoom =
+      this.#zoom === "fit-width"
+        ? fitWidth
+        : this.#zoom === "fit-page"
+          ? Math.min(fitWidth, contentHeight / maxHeight)
+          : (typeof this.#zoom === "number" ? this.#zoom : 1) * fitWidth;
+    const ratio = window.devicePixelRatio || 1;
+    const tasks = [];
+    for (const index of indices) {
+      try {
+        const pdfPage = await doc.getPage(index + 1);
+        if (token !== this.#renderToken) return;
+        const viewport = pdfPage.getViewport({ scale: zoom * ratio });
+        const canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
+        canvas.style.height = `${Math.floor(viewport.height / ratio)}px`;
+        tasks.push(
+          pdfPage
+            .render({
+              canvasContext: /** @type {CanvasRenderingContext2D} */ (
+                canvas.getContext("2d")
+              ),
+              viewport,
+            })
+            .promise.then(() => {
+              if (token !== this.#renderToken) return;
+              wrap.querySelector(".spread-row")?.append(canvas);
+              this.painted = true;
+            }),
+        );
+      } catch (error) {
+        if (!this.#isCancel(error)) this.#fail(error);
+      }
+    }
+    await Promise.allSettled(tasks);
+    if (token === this.#renderToken) this.rendering = false;
   }
 
   /**
@@ -982,15 +1176,10 @@ class PdfFallback extends LitElement {
       : [];
   }
 
-  /** Continuous mode: measure every page, lay out the column. */
+  /** Continuous mode: lay out the column from the measured sizes. */
   async #initContinuous() {
     const doc = /** @type {any} */ (this.#doc);
-    const sizes = [];
-    for (let n = 1; n <= doc.numPages; n++) {
-      const base = (await doc.getPage(n)).getViewport({ scale: 1 });
-      sizes.push({ width: base.width, height: base.height });
-    }
-    this.pages = sizes;
+    if (!doc) return;
     await this.updateComplete;
     this.#relayoutContinuous();
     this.#observer = new IntersectionObserver(
@@ -1143,8 +1332,90 @@ class PdfFallback extends LitElement {
     }).promise;
     this.#doc = doc;
     this.pageCount = doc.numPages;
-    if (this.mode === "continuous") await this.#initContinuous();
-    else await this.#render();
+    // Every arrangement needs the page sizes: continuous lays out
+    // slots, paged and spread resolve fit rungs against them.
+    const sizes = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const base = (await doc.getPage(n)).getViewport({ scale: 1 });
+      sizes.push({ width: base.width, height: base.height });
+    }
+    this.pages = sizes;
+    const docAny = /** @type {any} */ (doc);
+    /**
+     * @param {any} item
+     * @returns {{label: string, href: string, subitems: unknown}}
+     */
+    const mapOutline = (item) => ({
+      label: item.title,
+      href: JSON.stringify(item.dest),
+      subitems: item.items?.length ? item.items.map(mapOutline) : null,
+    });
+    this.outline =
+      (await docAny.getOutline().catch(() => null))?.map(mapOutline) ?? [];
+    if (this.mode === "continuous") {
+      this.#pendingScroll = this.#pendingScroll || this.#startPage;
+      await this.updateComplete;
+      await this.#initContinuous();
+    } else if (this.mode === "spread") {
+      if (this.#startPage > 1) this.page = this.#startPage;
+      await this.updateComplete;
+      await this.#paintSpread();
+      this.#reportPage();
+    } else {
+      if (this.#startPage > 1) this.page = this.#startPage;
+      await this.#render();
+      this.#reportPage();
+    }
+  }
+
+  /**
+   * Resume: the stored page (1-based) the reader opens at, set
+   * before load; continuous picks it up via the pending scroll.
+   * @param {number} n
+   */
+  startAt(n) {
+    this.#startPage = Math.max(1, Math.min(this.pageCount || n, n));
+    if (this.#doc && this.mode === "continuous") {
+      this.scrollToPage(this.#startPage);
+    } else if (this.#doc) {
+      this.page = this.#startPage;
+    }
+  }
+
+  /**
+   * TOC navigation: an outline href resolves through pdf.js to the
+   * page index, then the current arrangement shows that page.
+   * @param {string} href
+   */
+  async goToHref(href) {
+    const doc = this.#doc;
+    if (!doc) return;
+    try {
+      const dest = JSON.parse(href);
+      const resolved =
+        typeof dest === "string" ? await doc.getDestination(dest) : dest;
+      const index = await doc.getPageIndex(resolved[0]);
+      this.showPage(index + 1);
+    } catch {
+      // An unresolvable TOC entry leaves the view as it is.
+    }
+  }
+
+  /**
+   * Jump to a 1-based page in whatever arrangement is active.
+   * @param {number} n
+   */
+  showPage(n) {
+    const page = Math.max(1, Math.min(this.pageCount, n));
+    this.#startPage = page;
+    if (this.mode === "continuous") {
+      this.scrollToPage(page);
+      return;
+    }
+    this.page = page;
+    if (this.mode === "spread") this.#paintSpread();
+    else this.#render();
+    this.#reportPage();
   }
 
   /**
@@ -1212,8 +1483,25 @@ class PdfFallback extends LitElement {
       }
       const wrap = this.renderRoot.querySelector(".canvas-wrap");
       const base = pdfPage.getViewport({ scale: 1 });
-      const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
-      const cssHeight = Math.max(wrap?.clientHeight ?? 0, 1);
+      // The content box, not the client box: the wrap's 1rem padding
+      // must never become scrollable overflow at a fit rung.
+      const wrapStyle = wrap ? getComputedStyle(wrap) : null;
+      const cssWidth = Math.max(
+        (wrap?.clientWidth ?? 0) -
+          (wrapStyle
+            ? parseFloat(wrapStyle.paddingLeft) +
+              parseFloat(wrapStyle.paddingRight)
+            : 0),
+        1,
+      );
+      const cssHeight = Math.max(
+        (wrap?.clientHeight ?? 0) -
+          (wrapStyle
+            ? parseFloat(wrapStyle.paddingTop) +
+              parseFloat(wrapStyle.paddingBottom)
+            : 0),
+        1,
+      );
       // Ladder semantics: numeric rungs are multipliers of the
       // fit-width scale, not absolute pdf.js scales.
       const zoom =
@@ -1278,6 +1566,37 @@ class PdfFallback extends LitElement {
         </div>
       `;
     }
+    if (this.mode === "spread") {
+      const label = this.pageLabel() || "?";
+      const at = Math.max(0, this.#spreadOf(this.page));
+      const table = this.#spreadTable;
+      return html`
+        <div class="canvas-wrap spread-wrap">
+          <div class="spread-row"></div>
+        </div>
+        <div class="pager">
+          <button
+            class="icon"
+            aria-label="Previous spread"
+            ?disabled=${at <= 0}
+            @click=${() => this.prev()}
+          >
+            ◀
+          </button>
+          <span class="page-indicator">
+            ${label} of ${this.pageCount || "?"}
+          </span>
+          <button
+            class="icon"
+            aria-label="Next spread"
+            ?disabled=${at >= table.length - 1}
+            @click=${() => this.next()}
+          >
+            ▶
+          </button>
+        </div>
+      `;
+    }
     return html`
       <div class="canvas-wrap">
         <canvas></canvas>
@@ -1327,6 +1646,11 @@ class PdfFallback extends LitElement {
     canvas {
       box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
     }
+    /* The dark theme inverts the raster like the foliate pages; the
+    canvas bakes images in, so the whole page inverts. */
+    :host([dark]) canvas {
+      filter: invert(1) hue-rotate(180deg);
+    }
     .scroll-wrap {
       flex: 1;
       min-height: 0;
@@ -1346,6 +1670,18 @@ class PdfFallback extends LitElement {
       box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
     }
     .page-slot canvas {
+      display: block;
+    }
+    .spread-wrap {
+      display: flex;
+      align-items: safe center;
+      justify-content: safe center;
+    }
+    .spread-row {
+      display: flex;
+      gap: 1rem;
+    }
+    .spread-row canvas {
       display: block;
     }
     .pager {
@@ -1487,9 +1823,6 @@ class ReaderDialog extends LitElement {
     this.#hideTimer = 0;
     this.#columnsTouched = false;
     this.#searchTimer = 0;
-    this.#renditionSpread = null;
-    this.#renditionCaptured = false;
-    this.#book = null;
     const prefs = readPrefs();
     this.fontSize = prefs.fontSize ?? 100;
     this.flow = prefs.flow ?? "paginated";
@@ -1509,12 +1842,9 @@ class ReaderDialog extends LitElement {
   #searchTimer;
   #scrubTimer = 0;
   #generation = 0;
-  #renditionSpread = /** @type {string | null} */ (null);
-  #renditionCaptured = false;
   #wheelAcc = 0;
   #wheelAt = 0;
   #toastTimer = 0;
-  #book = /** @type {FoliateBook | null} */ (null);
   #holdTimer = 0;
   #gesture = /** @type {{
     zone: Element,
@@ -1606,16 +1936,19 @@ class ReaderDialog extends LitElement {
       ? /** @type {ZoomMode} */ ("fit-width")
       : /** @type {ZoomMode} */ ("fit-page");
     this.layoutMode = /** @type {"spread" | "single" | "continuous"} */ (
-      "spread"
+      "single"
     );
-    this.#renditionSpread = null;
-    this.#renditionCaptured = false;
-    this.#book = null;
     this.dispatchEvent(new CustomEvent("opened", { bubbles: true }));
     try {
       this.#file = await this.#fetchBook(bookUrl(record, entry), entry, token);
       if (token !== this.#generation) return;
       this.phase = "parse";
+      // PDFs ride the one pdf.js pager — every layout mode, no
+      // adapter to fall back from.
+      if (entry.format === "PDF") {
+        await this.#startPager();
+        return;
+      }
       await this.#openView(token);
       if (token !== this.#generation) return;
     } catch (error) {
@@ -1623,15 +1956,6 @@ class ReaderDialog extends LitElement {
       // already shaped the dialog's state.
       if (token !== this.#generation) return;
       if (this.#isAbort(error)) return;
-      // PDFs get a second chance on the vendored pdf.js pager.
-      if (entry.format === "PDF" && this.#file) {
-        try {
-          await this.#startFallback();
-          return;
-        } catch {
-          // Falls through to the error state below with the first error.
-        }
-      }
       this.error = error instanceof Error ? error.message : String(error);
       this.state = "error";
     }
@@ -1652,7 +1976,6 @@ class ReaderDialog extends LitElement {
     this.#file = null;
     this.#target = null;
     this.#toc = [];
-    this.#book = null;
     this.state = "closed";
     this.fallback = false;
     this.sheetOpen = false;
@@ -1729,9 +2052,6 @@ class ReaderDialog extends LitElement {
       if (token !== this.#generation) return;
       this.fixed = view.isFixedLayout;
       this.#toc = view.book.toc ?? [];
-      // The book outlives the view: continuous mode tears the view
-      // down but TOC hrefs still resolve through the book.
-      this.#book = view.book;
       this.#applyLayout();
       this.#applyStyles();
       if (this.fixed) {
@@ -1774,8 +2094,6 @@ class ReaderDialog extends LitElement {
       throw error;
     }
     // The book is rendered: the parse spinner yields to the reader.
-    if (this.fixed && this.layoutMode === "single")
-      await this.#applySpreadRendition();
     this.state = "open";
     this.#showChrome();
     this.#acquireWakeLock();
@@ -1796,122 +2114,53 @@ class ReaderDialog extends LitElement {
   }
 
   /**
-   * Swap the foliate stage for the plain pdf.js pager, without leaving
-   * the dialog.
+   * Start the pdf.js pager for the open PDF: one engine, every
+   * layout mode, no adapter to fall back from. Page-granular resume
+   * jumps to the stored page.
    * @returns {Promise<void>}
    */
-  async #startFallback() {
+  async #startPager() {
     this.#teardownViewOnly();
     this.fallback = true;
     this.fixed = true;
     this.state = "open";
+    const record = this.#target?.record;
+    const stored = record ? readProgress(record.uuid) : null;
     await this.updateComplete;
-    // The fallback element exists now; adopt the dialog's zoom so
-    // its first paint matches the pressed fit buttons (its own
-    // constructor default predates the breakpoint default).
-    this.#fallbackEl()?.setZoom(this.zoomMode);
+    const pager = this.#fallbackEl();
+    pager?.setZoom(this.zoomMode);
+    if (stored?.page) pager?.startAt(stored.page);
+    this.#toc = [];
     this.#showChrome();
     this.#acquireWakeLock();
   }
 
   /**
-   * Switch the fixed-layout rendering mode. Spread and single both
-   * run through the foliate renderer's own rendition handling
-   * (spread: 'none' groups every section as a single page — the
-   * same code path a book's OPF declares); continuous swaps in the
-   * pdf.js fallback's scrolling column, which starts at the page
-   * the reader is on.
+   * Switch the layout mode — an arrangement change on the one
+   * pager, keeping the page showing. (EPUBs never reach this: the
+   * controls render only for the pager.)
    * @param {"spread" | "single" | "continuous"} mode
    * @returns {Promise<void>}
    */
   async #setLayout(mode) {
-    if (!this.fixed || this.layoutMode === mode) return;
+    if (!this.fallback || this.layoutMode === mode) return;
     this.layoutMode = mode;
-    if (mode === "continuous") {
-      const at = (this.location?.section?.current ?? 0) + 1;
-      this.#teardownViewOnly();
-      this.fallback = true;
-      await this.updateComplete;
-      const fallback = this.#fallbackEl();
-      fallback?.setZoom(this.zoomMode);
-      fallback?.scrollToPage(at);
-      return;
-    }
-    if (this.fallback) {
-      // Back to foliate: rebuild the view from the in-memory file.
-      // The fresh parse resumes the stored foliate position — the
-      // relocate right before this switch wrote it.
-      const token = ++this.#generation;
-      this.fallback = false;
-      this.state = "loading";
-      this.phase = "parse";
-      await this.updateComplete;
-      try {
-        await this.#openView(token);
-      } catch (error) {
-        if (token !== this.#generation) return;
-        this.error = error instanceof Error ? error.message : String(error);
-        this.state = "error";
-      }
-      return;
-    }
-    await this.#applySpreadRendition();
+    await this.updateComplete;
+    const pager = this.#fallbackEl();
+    // The pager's updated() re-initializes around this.page; the
+    // position bar follows its page event.
+    pager?.showPage(pager?.page ?? 1);
   }
 
   /**
-   * Apply the current layout mode to the foliate fixed-layout
-   * renderer through its public API: mutate the book's rendition
-   * spread value, re-open the renderer (it recomputes the spreads),
-   * and navigate back to the current page. The two-step navigation
-   * matters: goToSpread early-returns on an unchanged index while
-   * the old spread's frames are still mounted, so route through
-   * index 0 whenever the target differs.
-   * @returns {Promise<void>}
-   */
-  async #applySpreadRendition() {
-    const view = this.#view;
-    const book = view?.book;
-    if (!view || !book || !this.fixed) return;
-    // Capture the pristine spread value once per open — the pristine
-    // value itself is nullish (the PDF adapter sets no spread key),
-    // so the capture needs its own flag.
-    if (!this.#renditionCaptured) {
-      this.#renditionSpread = book.rendition?.spread ?? null;
-      this.#renditionCaptured = true;
-    }
-    const desired =
-      this.layoutMode === "single"
-        ? "none"
-        : (this.#renditionSpread ?? undefined);
-    if ((book.rendition?.spread ?? null) === desired) return;
-    const at = this.location?.section?.current ?? 0;
-    book.rendition = { ...book.rendition, spread: desired };
-    view.renderer.open(book);
-    await view.renderer.goTo({ index: 0 }).catch(() => {});
-    if (at > 0) await view.renderer.goTo({ index: at }).catch(() => {});
-    this.#setZoom(this.zoomMode);
-  }
-
-  /**
-   * A navigation that fails mid-book on a PDF is a render error — the
-   * same trigger the fallback exists for. Other formats just log.
+   * A navigation failure mid-book is an EPUB renderer error; the
+   * position stays where it was.
    * @param {Promise<unknown>} promise
    */
   #nav(promise) {
-    promise.catch((error) => this.#maybeFallback(error));
-  }
-
-  /**
-   * @param {unknown} error
-   */
-  #maybeFallback(error) {
-    if (this.state !== "open" || this.fallback) return;
-    if (this.#target?.entry.format === "PDF") {
-      console.error("ebooks-web: foliate render failed, trying pdf.js", error);
-      this.#startFallback().catch(() => {});
-    } else {
-      console.error("ebooks-web: navigation failed", error);
-    }
+    promise.catch((error) =>
+      console.error("ebooks-web: navigation failed", error),
+    );
   }
 
   #pageBack() {
@@ -2042,15 +2291,24 @@ class ReaderDialog extends LitElement {
    * the next open (a null-CFI progress write would read as stale).
    * @param {CustomEvent<number>} event
    */
-  #onFallbackPage = (event) => {
-    const fallback = this.#fallbackEl();
-    const total = fallback?.pageCount ?? 0;
-    if (!total || !event.detail) return;
+  #onFallbackPage = (
+    /** @type {CustomEvent<{page: number, label: string, total: number}>} */ event,
+  ) => {
+    const { page, label, total } = event.detail;
+    if (!total || !page) return;
     this.location = {
       ...(this.location ?? { cfi: "", fraction: 0 }),
-      section: { current: event.detail - 1, total },
-      fraction: event.detail / total,
+      section: { current: page - 1, total, label: label || undefined },
+      fraction: page / total,
     };
+    // Page-granular resume: the pager reports, the progress store
+    // keeps the page (PDFs never carry a foliate CFI).
+    const record = this.#target?.record;
+    if (record) writeProgress(record.uuid, null, page / total, page);
+  };
+
+  #onPagerOutline = (/** @type {CustomEvent<FoliateTocItem[]>} */ event) => {
+    this.#toc = event.detail;
   };
 
   /** Paginator attributes per breakpoint; fixed layout ignores these. */
@@ -2401,6 +2659,13 @@ class ReaderDialog extends LitElement {
     const dy = event.clientY - g.y;
     if (!g.moved && Math.hypot(dx, dy) < 8) return;
     if (!g.moved) clearTimeout(this.#holdTimer);
+    // Movement past the threshold after the flip converts the
+    // gesture into a drag: the zone restores (the pan needs it not)
+    // and the release takes the pan path, not the selection.
+    if (g.moved === false && g.holdFired) {
+      g.holdFired = false;
+      /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
+    }
     g.moved = true;
     if (!g.surface) {
       g.x = event.clientX;
@@ -2659,10 +2924,9 @@ class ReaderDialog extends LitElement {
     this.searching = true;
     this.searchProgress = 0;
     try {
-      const generator =
-        this.fallback && this.layoutMode === "continuous"
-          ? this.#fallbackEl()?.search(query)
-          : this.#view?.search({ query });
+      const generator = this.fallback
+        ? this.#fallbackEl()?.search(query)
+        : this.#view?.search({ query });
       for await (const result of generator ?? []) {
         if (token !== this.#searchToken) return;
         if (result === "done") break;
@@ -2690,14 +2954,8 @@ class ReaderDialog extends LitElement {
    * @param {string} target
    */
   async #goTo(target) {
-    if (this.fallback && this.layoutMode === "continuous") {
-      try {
-        const [index] = (await this.#book?.splitTOCHref?.(target)) ?? [];
-        if (typeof index === "number")
-          this.#fallbackEl()?.scrollToPage(index + 1);
-      } catch (error) {
-        console.error("ebooks-web: TOC navigation failed", error);
-      }
+    if (this.fallback) {
+      this.#fallbackEl()?.goToHref(target);
     } else if (this.#view) {
       this.#nav(this.#view.goTo(target));
     }
@@ -2711,8 +2969,8 @@ class ReaderDialog extends LitElement {
    * @param {{cfi?: string, page?: number, excerpt: string}} hit
    */
   #goToResult(hit) {
-    if (this.fallback && this.layoutMode === "continuous") {
-      if (hit.page) this.#fallbackEl()?.scrollToPage(hit.page);
+    if (this.fallback) {
+      if (hit.page) this.#fallbackEl()?.showPage(hit.page);
     } else if (this.#view && hit.cfi) {
       this.#nav(this.#view.goTo(hit.cfi));
     }
@@ -2728,12 +2986,12 @@ class ReaderDialog extends LitElement {
   #scrubTo(value) {
     if (!Number.isFinite(value)) return;
     if (this.fallback) {
-      const fallback = this.#fallbackEl();
-      if (this.layoutMode === "continuous" && fallback?.pageCount)
-        fallback.scrollToPage(
+      const pager = this.#fallbackEl();
+      if (pager?.pageCount)
+        pager.showPage(
           Math.min(
-            fallback.pageCount,
-            Math.max(1, Math.ceil(value * fallback.pageCount)),
+            pager.pageCount,
+            Math.max(1, Math.ceil(value * pager.pageCount)),
           ),
         );
       return;
@@ -2860,11 +3118,11 @@ class ReaderDialog extends LitElement {
           this.fallback && this.#file
             ? html`<pdf-fallback
                 .file=${this.#file}
-                .mode=${
-                  this.layoutMode === "continuous" ? "continuous" : "paged"
-                }
+                .mode=${this.layoutMode}
+                ?dark=${this.dark}
                 @fallback-error=${this.#onFallbackError}
                 @page=${this.#onFallbackPage}
+                @outline=${this.#onPagerOutline}
                 @reader-tap=${() => this.#toggleChrome()}
               ></pdf-fallback>`
             : html`<div class="stage"></div>`
@@ -2932,7 +3190,7 @@ class ReaderDialog extends LitElement {
     const loc = this.location?.location;
     const chapter = this.location?.tocItem?.label;
     const position = this.fixed
-      ? `Page ${(section?.current ?? 0) + 1} of ${section?.total ?? "?"}`
+      ? `Page ${section?.label ?? (section?.current ?? 0) + 1} of ${section?.total ?? "?"}`
       : `${loc ? `Loc ${loc.current} / ${loc.total} · ` : ""}${pct}%`;
     return html`
       ${
@@ -2978,35 +3236,27 @@ class ReaderDialog extends LitElement {
         >
           ✕
         </button>
-        ${
-          // TOC and search work in every mode except the paged
-          // fallback (a PDF foliate could not render at all — there
-          // is no book to search); continuous resolves through the
-          // kept-alive book and the fallback's own text layer.
-          this.fallback && this.layoutMode !== "continuous"
-            ? nothing
-            : html`<button
-                  class="icon toc-btn"
-                  aria-label="Table of contents"
-                  title="Contents"
-                  @click=${() => {
-                    this.tocOpen = !this.tocOpen;
-                    if (this.tocOpen) this.searchOpen = false;
-                    this.#armHide();
-                  }}
-                >
-                  ☰
-                </button>
-                <button
-                  class="icon search-btn"
-                  aria-label="Search in book"
-                  title="Search (/)"
-                  @click=${() =>
-                    this.searchOpen ? this.#closeSearch() : this.#openSearch()}
-                >
-                  ⌕
-                </button>`
-        }
+        ${html`<button
+            class="icon toc-btn"
+            aria-label="Table of contents"
+            title="Contents"
+            @click=${() => {
+              this.tocOpen = !this.tocOpen;
+              if (this.tocOpen) this.searchOpen = false;
+              this.#armHide();
+            }}
+          >
+            ☰
+          </button>
+          <button
+            class="icon search-btn"
+            aria-label="Search in book"
+            title="Search (/)"
+            @click=${() =>
+              this.searchOpen ? this.#closeSearch() : this.#openSearch()}
+          >
+            ⌕
+          </button>`}
         <span class="grow title" title=${record.title}>${record.title}</span>
         <button
           class="icon info-btn"
@@ -3075,7 +3325,7 @@ class ReaderDialog extends LitElement {
         </span>
         <span class="desktop-controls">
           ${
-            this.fixed
+            this.fallback
               ? html`<button
                     class="control"
                     aria-label="Two-page spread"
@@ -3189,26 +3439,22 @@ class ReaderDialog extends LitElement {
           : nothing
       }
       <div class="sheet ${this.sheetOpen ? "open" : ""}">
-        ${
-          this.fallback && this.layoutMode !== "continuous"
-            ? nothing
-            : html`<button
-                  class="control"
-                  @click=${() =>
-                    this.#sheetAction(() => {
-                      this.tocOpen = true;
-                      this.searchOpen = false;
-                    })}
-                >
-                  TOC
-                </button>
-                <button
-                  class="control"
-                  @click=${() => this.#sheetAction(() => this.#openSearch())}
-                >
-                  Search
-                </button>`
-        }
+        ${html`<button
+            class="control"
+            @click=${() =>
+              this.#sheetAction(() => {
+                this.tocOpen = true;
+                this.searchOpen = false;
+              })}
+          >
+            TOC
+          </button>
+          <button
+            class="control"
+            @click=${() => this.#sheetAction(() => this.#openSearch())}
+          >
+            Search
+          </button>`}
         ${
           this.fixed
             ? nothing
@@ -3226,10 +3472,10 @@ class ReaderDialog extends LitElement {
                 </button>`
         }
         ${
-          // Fixed layout's mobile layout control (the desktop toolbar
+          // The pager's mobile layout control (the desktop toolbar
           // carries its own Spread/Single/Scroll control): portrait
           // renders single pages, so paginated is the OFF state.
-          this.fixed
+          this.fallback
             ? html`<button
                 type="button"
                 role="switch"
@@ -3240,7 +3486,7 @@ class ReaderDialog extends LitElement {
                   this.#sheetAction(() =>
                     this.#setLayout(
                       this.layoutMode === "continuous"
-                        ? "spread"
+                        ? "single"
                         : "continuous",
                     ),
                   )}
@@ -3327,73 +3573,71 @@ class ReaderDialog extends LitElement {
         </div>
       </div>
       ${
-        // Continuous mode keeps the mobile scrub bar (it scrubs the
-        // fallback's column); the paged fallback hides it as before.
-        this.fallback && this.layoutMode !== "continuous"
-          ? nothing
-          : this.narrow
-            ? html`<footer
-                class="scrubbar ${this.chromeVisible ? "" : "hide"}"
-                @mousemove=${this.#wakeChrome}
+        // The scrub bar scrubs every mode — EPUB fractions, pager
+        // page jumps (the arrangement picks the page).
+        this.narrow
+          ? html`<footer
+              class="scrubbar ${this.chromeVisible ? "" : "hide"}"
+              @mousemove=${this.#wakeChrome}
+            >
+              <span class="position compact">
+                ${
+                  this.fixed
+                    ? `${section?.label ?? (section?.current ?? 0) + 1}/${section?.total ?? "?"}`
+                    : `${pct}%`
+                }
+              </span>
+              <input
+                class="scrubber"
+                type="range"
+                min="0"
+                max="1"
+                step="0.001"
+                .value=${String(fraction)}
+                style="--progress: ${fraction}"
+                aria-label="Position in book"
+                @input=${this.#onScrubInput}
+                @change=${this.#onScrubChange}
+              />
+            </footer>`
+          : html`<footer
+              class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
+              @mousemove=${this.#wakeChrome}
+            >
+              <button
+                class="icon"
+                aria-label="Previous page"
+                @click=${() => {
+                  this.#pageBack();
+                  this.#armHide();
+                }}
               >
-                <span class="position compact">
-                  ${
-                    this.fixed
-                      ? `${(section?.current ?? 0) + 1}/${section?.total ?? "?"}`
-                      : `${pct}%`
-                  }
-                </span>
-                <input
-                  class="scrubber"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.001"
-                  .value=${String(fraction)}
-                  style="--progress: ${fraction}"
-                  aria-label="Position in book"
-                  @input=${this.#onScrubInput}
-                  @change=${this.#onScrubChange}
-                />
-              </footer>`
-            : html`<footer
-                class="toolbar bottom ${this.chromeVisible ? "" : "hide"}"
-                @mousemove=${this.#wakeChrome}
+                ◀
+              </button>
+              <input
+                class="scrubber"
+                type="range"
+                min="0"
+                max="1"
+                step="0.001"
+                .value=${String(fraction)}
+                aria-label="Position in book"
+                @change=${this.#onScrub}
+              />
+              <span class="position">
+                ${chapter ? `${chapter} · ` : ""}${position}
+              </span>
+              <button
+                class="icon"
+                aria-label="Next page"
+                @click=${() => {
+                  this.#pageForward();
+                  this.#armHide();
+                }}
               >
-                <button
-                  class="icon"
-                  aria-label="Previous page"
-                  @click=${() => {
-                    this.#pageBack();
-                    this.#armHide();
-                  }}
-                >
-                  ◀
-                </button>
-                <input
-                  class="scrubber"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.001"
-                  .value=${String(fraction)}
-                  aria-label="Position in book"
-                  @change=${this.#onScrub}
-                />
-                <span class="position">
-                  ${chapter ? `${chapter} · ` : ""}${position}
-                </span>
-                <button
-                  class="icon"
-                  aria-label="Next page"
-                  @click=${() => {
-                    this.#pageForward();
-                    this.#armHide();
-                  }}
-                >
-                  ▶
-                </button>
-              </footer>`
+                ▶
+              </button>
+            </footer>`
       }
       ${
         this.detailOpen && record
@@ -4059,6 +4303,23 @@ class CatalogApp extends LitElement {
   #searchTimer = 0;
   sortExplicit = false;
 
+  /**
+   * Firefox does not reflect a later-toggled option `selected`
+   * attribute into the live select value (the app state and the
+   * DOM control can diverge after a programmatic sort change);
+   * sync the control explicitly.
+   * @param {import("lit").PropertyValues} changed
+   */
+  updated(changed) {
+    super.updated(changed);
+    if (changed.has("sort")) {
+      const select = /** @type {HTMLSelectElement | null} */ (
+        this.renderRoot.querySelector("select.sort")
+      );
+      if (select && select.value !== this.sort) select.value = this.sort;
+    }
+  }
+
   async connectedCallback() {
     super.connectedCallback();
     pruneProgress();
@@ -4208,11 +4469,14 @@ class CatalogApp extends LitElement {
         lang: params.get("lang") ?? "",
       };
       // A URL sort that differs from what the facet set would derive
-      // is user-explicit; an absent or matching one re-derives.
+      // is user-explicit; an absent or matching one re-derives. A
+      // retired key (the removed "recent") falls back to the default
+      // view — old links land on date-added, never a broken state.
       this.sortExplicit = false;
       this.sort = this.#contextualSort();
+      const SORTS = new Set(["title", "author", "series", "date", "rating"]);
       const urlSort = params.get("sort");
-      if (urlSort && urlSort !== this.sort) {
+      if (urlSort && SORTS.has(urlSort) && urlSort !== this.sort) {
         this.sort = urlSort;
         this.sortExplicit = true;
       }
@@ -4295,31 +4559,37 @@ class CatalogApp extends LitElement {
      * @param {BookRecord} b
      */
     const byTitle = (a, b) => collator.compare(a.sort, b.sort);
+    /**
+     * Series-grouped ordering, nested under any outer key: series
+     * books first (name, index), standalones after by title. A
+     * constant series name makes index the effective key, so a
+     * single-series view is pure index-ascending (the wave-21
+     * reading-order contract).
+     * @param {BookRecord} a
+     * @param {BookRecord} b
+     */
+    const bySeriesGrouped = (a, b) => {
+      if (a.series != null && b.series != null) {
+        return (
+          collator.compare(a.series, b.series) ||
+          a.series_index - b.series_index ||
+          byTitle(a, b)
+        );
+      }
+      return (
+        Number(b.series != null) - Number(a.series != null) || byTitle(a, b)
+      );
+    };
     /** @type {Record<string, (a: BookRecord, b: BookRecord) => number>} */
     const comparators = {
       title: byTitle,
+      // Author blocks, each internally series-grouped: author →
+      // (series name, index) → title, standalones by title after.
       author: (a, b) =>
-        collator.compare(a.author_sort, b.author_sort) || byTitle(a, b),
-      // In-series reading order: series books first (name, index,
-      // author, title); the rest after, by author then title.
-      series: (a, b) => {
-        /**
-         * @param {BookRecord} x
-         * @param {BookRecord} y
-         */
-        const byAuthor = (x, y) =>
-          collator.compare(x.author_sort, y.author_sort) || byTitle(x, y);
-        if (a.series != null && b.series != null) {
-          return (
-            collator.compare(a.series, b.series) ||
-            a.series_index - b.series_index ||
-            byAuthor(a, b)
-          );
-        }
-        return (
-          Number(b.series != null) - Number(a.series != null) || byAuthor(a, b)
-        );
-      },
+        collator.compare(a.author_sort, b.author_sort) || bySeriesGrouped(a, b),
+      // Global series grouping: series by name then index,
+      // standalones after by title.
+      series: bySeriesGrouped,
       // The default sort: date added, newest first, with a
       // deterministic tiebreak chain.
       date: (a, b) =>
@@ -4328,10 +4598,6 @@ class CatalogApp extends LitElement {
         collator.compare(a.author_sort, b.author_sort) ||
         byTitle(a, b),
       rating: (a, b) => b.rating - a.rating || byTitle(a, b),
-      // Re-evaluated per query: the progress map mutates as books are read.
-      recent: (a, b) =>
-        (this.progressMap.get(b.uuid)?.updatedAt ?? 0) -
-          (this.progressMap.get(a.uuid)?.updatedAt ?? 0) || byTitle(a, b),
     };
     return [...list].sort(comparators[this.sort] ?? byTitle);
   }
@@ -4339,12 +4605,14 @@ class CatalogApp extends LitElement {
   /**
    * The contextual sort: a precedence function over the active
    * facet set, re-derived on every facet change while the sort is
-   * not user-explicit. Series anywhere in the set → reading order;
+   * not user-explicit. An author facet anywhere in the set (alone
+   * or combined) arrives at the series-grouped order — the author's
+   * series read in index order, their standalones by title after;
    * any other facet → title; unfiltered → date added.
    * @returns {"series" | "title" | "date"}
    */
   #contextualSort() {
-    if (this.filters.series) return "series";
+    if (this.filters.series || this.filters.author) return "series";
     if (Object.values(this.filters).some(Boolean)) return "title";
     return "date";
   }
@@ -4653,10 +4921,10 @@ class CatalogApp extends LitElement {
             this.#writeUrl("replace");
           }}
         >
-          ${["title", "author", "series", "date", "rating", "recent"].map(
+          ${["title", "author", "series", "date", "rating"].map(
             (key) =>
               html`<option value=${key} ?selected=${this.sort === key}>
-                ${{ title: "Title", author: "Author", series: "Series", date: "Date added", rating: "Rating", recent: "Recently read" }[key]}
+                ${{ title: "Title", author: "Author", series: "Series", date: "Date added", rating: "Rating" }[key]}
               </option>`,
           )}
         </select>

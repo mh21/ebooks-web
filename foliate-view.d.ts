@@ -28,7 +28,7 @@ interface FoliateLocation {
   cfi: string;
   fraction: number;
   /** Present when the book reports per-section progress (always for PDF). */
-  section?: { current: number; total: number };
+  section?: { current: number; total: number; label?: string };
   location?: { current: number; next: number; total: number };
   /** The enclosing TOC entry, when the book has a TOC. */
   tocItem?: FoliateTocItem | null;

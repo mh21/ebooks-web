@@ -38,17 +38,34 @@ const expectedOrder = (page, books, key) =>
         sensitivity: "base",
       });
       const byTitle = (a, b) => collator.compare(a.sort, b.sort);
-      const byAuthor = (a, b) =>
-        collator.compare(a.author_sort, b.author_sort) || byTitle(a, b);
+      // Mirrors the app's series-grouped comparator: series books
+      // first (name, index), standalones after by title.
+      const bySeriesGrouped = (a, b) => {
+        if (a.series != null && b.series != null) {
+          return (
+            collator.compare(a.series, b.series) ||
+            a.series_index - b.series_index ||
+            byTitle(a, b)
+          );
+        }
+        return (
+          Number(b.series != null) - Number(a.series != null) || byTitle(a, b)
+        );
+      };
       const comparator =
         key === "series"
-          ? (a, b) => a.series_index - b.series_index || byAuthor(a, b)
-          : byTitle;
+          ? bySeriesGrouped
+          : key === "author"
+            ? (a, b) =>
+                collator.compare(a.author_sort, b.author_sort) ||
+                bySeriesGrouped(a, b)
+            : byTitle;
       return [...list].sort(comparator).map((book) => book.title);
     },
     // Only the fields the comparators touch cross the boundary.
     {
       list: books.map((r) => ({
+        series: r.series,
         series_index: r.series_index,
         author_sort: r.author_sort,
         sort: r.sort,
@@ -78,8 +95,9 @@ test("tile facet links filter the grid; back restores the prior state", async ({
   await expect(page.locator(".card")).toHaveCount(expected.length);
   const params = url(page).searchParams;
   expect(params.get("author")).toBe(author);
-  expect(params.get("sort")).toBe("title");
-  await expect(page.locator("select.sort")).toHaveValue("title");
+  // U38: an author arrival lands on the series-grouped order.
+  expect(params.get("sort")).toBe("series");
+  await expect(page.locator("select.sort")).toHaveValue("series");
 
   await page.goBack();
   await gridReady(page);
@@ -217,10 +235,6 @@ test("the reader's ℹ-sheet author link closes the reader and filters", async (
 }) => {
   // The ℹ button is the mobile top-bar control; desktop shows the
   // title bar instead.
-  test.skip(
-    test.info().project.name === "firefox",
-    "the epub-test fixture is Chromium-only (see reader.spec.js)",
-  );
   await page.setViewportSize({ width: 390, height: 844 });
   await routeFixture(page, epubHost);
   await page.goto("/");
@@ -308,15 +322,17 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
   const seriesAuthor = records.find((r) => r.series === seriesName).authors[0];
   const authorBooks = records.filter((r) => r.authors.includes(seriesAuthor));
 
-  // Author facet → title A–Z.
+  // Author facet → series-grouped (U38): the author's series in
+  // index order, their standalones by title after.
   await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
   await page.waitForTimeout(300);
-  await expect(page.locator("select.sort")).toHaveValue("title");
+  await expect(page.locator("select.sort")).toHaveValue("series");
   expect(await cardTitles(page)).toEqual(
-    await expectedOrder(page, authorBooks, "title"),
+    await expectedOrder(page, authorBooks, "series"),
   );
 
-  // Adding a series facet snaps to index order.
+  // Adding a series facet keeps index order (the same comparator,
+  // now over the single series — index becomes the effective key).
   await page.locator("select.facet").nth(1).selectOption(seriesName);
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("series");
@@ -327,10 +343,10 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
     await expectedOrder(page, expectedSeries, "series"),
   );
 
-  // Removing the series (author kept) returns to title.
+  // Removing the series (author kept) stays series-grouped.
   await page.locator("select.facet").nth(1).selectOption("");
   await page.waitForTimeout(300);
-  await expect(page.locator("select.sort")).toHaveValue("title");
+  await expect(page.locator("select.sort")).toHaveValue("series");
 
   // Explicit sort survives facet changes.
   await page.locator("select.sort").selectOption("rating");
@@ -339,14 +355,15 @@ test("contextual sorts: series wins, other facets give title, none gives date", 
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("rating");
 
-  // Home resets everything — including the explicit flag.
+  // Home resets everything — including the explicit flag. The
+  // author facet now derives series-grouped (U38), so stripping
+  // all facets reverts through series to date.
   await page.locator("catalog-app .header a.wordmark").click();
   await page.waitForTimeout(300);
 
-  // Stripping all facets reverts the contextual sort to date.
   await page.locator("select.facet").nth(0).selectOption(seriesAuthor);
   await page.waitForTimeout(300);
-  await expect(page.locator("select.sort")).toHaveValue("title");
+  await expect(page.locator("select.sort")).toHaveValue("series");
   await page.locator("select.facet").nth(0).selectOption("");
   await page.waitForTimeout(300);
   await expect(page.locator("select.sort")).toHaveValue("date");
@@ -494,7 +511,7 @@ test("metadata links navigate to a fresh context; dropdowns narrow", async ({
   const authorParams = url(page).searchParams;
   expect(authorParams.get("author")).toBe(taggedAuthor);
   expect(authorParams.get("tag")).toBeNull();
-  expect(authorParams.get("sort")).toBe("title");
+  expect(authorParams.get("sort")).toBe("series");
 
   // A dropdown selection on top of an existing facet still narrows
   // conjunctively (links are "go to", dropdowns are "narrow").
@@ -512,4 +529,73 @@ test("metadata links navigate to a fresh context; dropdowns narrow", async ({
     expect(url(page).searchParams.get("author")).toBe(taggedAuthor);
     expect(url(page).searchParams.get("series")).toBe(authorSeries.series);
   }
+});
+
+test("author arrivals group series; the author sort nests them", async ({
+  page,
+}) => {
+  test.skip(!multiSeries, "library has no multi-book series");
+  // An author with at least one series plus a standalone: the
+  // series-grouped arrival and the author sort both place the
+  // series books (by index) before the author's standalones
+  // (by title).
+  const author = records.find(
+    (r) =>
+      r.series != null &&
+      records.some((x) => x.authors.includes(r.authors[0]) && x.series == null),
+  )?.authors[0];
+  test.skip(!author, "library has no author with series plus standalone");
+  const books = records.filter((r) => r.authors.includes(author));
+
+  // Author-facet arrival: series-grouped (the U38 precedence).
+  await page.goto("/");
+  await gridReady(page);
+  await page.locator("select.facet").nth(0).selectOption(author);
+  await page.waitForTimeout(300);
+  await expect(page.locator("select.sort")).toHaveValue("series");
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, books, "series"),
+  );
+  // The series books group before the standalones — the
+  // expectedOrder assertion already pins the exact order; the
+  // partition check catches grouping inversions the order
+  // comparison could miss only via the fixture, so assert the
+  // first series book precedes the first standalone.
+  const titles = await cardTitles(page);
+  const positions = titles.map((title, i) => ({
+    i,
+    inSeries: !!books.find((r) => r.title === title)?.series,
+  }));
+  const firstSeries = positions.find((p) => p.inSeries)?.i;
+  const firstStandalone = positions.find((p) => !p.inSeries)?.i;
+  if (firstSeries != null && firstStandalone != null)
+    expect(firstSeries).toBeLessThan(firstStandalone);
+
+  // The author sort on the unfiltered view: author blocks, each
+  // internally series-grouped (author → series name, index →
+  // title, standalones after).
+  await page.locator("select.facet").nth(0).selectOption("");
+  await page.waitForTimeout(300);
+  await page.locator("select.sort").selectOption("author");
+  await page.waitForTimeout(300);
+  expect(await cardTitles(page)).toEqual(
+    await expectedOrder(page, records, "author"),
+  );
+});
+
+test("the retired recently-read sort is gone; old links fall back", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  // Five sorts remain; recently read is not among them.
+  await expect(page.locator("select.sort option")).toHaveCount(5);
+  await expect(page.locator("select.sort option[value='recent']")).toHaveCount(
+    0,
+  );
+  // An old link carrying the retired key lands on the default
+  // date-added view, never a broken state.
+  await page.goto("/?sort=recent");
+  await gridReady(page);
+  await expect(page.locator("select.sort")).toHaveValue("date");
 });

@@ -125,11 +125,17 @@ and the `~/.cache/ms-playwright` cache covers both engines). The
 engine matrix, scoped so each engine verifies what it genuinely
 can:
 
-| Spec                                                                      | Chromium | Firefox | Notes                                                                                                                |
-| ------------------------------------------------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| catalog, reader, url, facets-nav, theme, author-separator, pdf, longpress | ✓        | ✓       | engine-neutral interactions; the long-press drives Chromium's CDP touch pipeline and a held pointer press on Firefox |
-| mobile                                                                    | ✓        | —       | `isMobile` emulation and touchscreen taps are Chromium-only (`testIgnore`)                                           |
-| example-audit                                                             | ✓        | —       | the per-book render sweep stays the Chromium project's job (`testIgnore`)                                            |
+| Spec                                                                                           | Chromium | Firefox | Notes                                                                                                                |
+| ---------------------------------------------------------------------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
+| catalog, reader, url, facets-nav, theme, author-separator, drawer-formats, pdf, longpress, csp | ✓        | ✓       | engine-neutral interactions; the long-press drives Chromium's CDP touch pipeline and a held pointer press on Firefox |
+| mobile                                                                                         | ✓        | —       | `isMobile` emulation and touchscreen taps are Chromium-only (`testIgnore`)                                           |
+| example-audit                                                                                  | ✓        | —       | the per-book render sweep stays the Chromium project's job (`testIgnore`)                                            |
+
+One reader test (the CDP-throttled download abort) is
+Chromium-only inside an otherwise cross-engine spec. The
+epub-test fixture is escaped for both engines (see
+`smoke/fixtures/README.md`). Why the matrix is shaped this way
+lives in DESIGN.md's engine notes.
 
 Known engine gaps the assertions account for: headless
 Chromium's CDP touch pipeline anchors a long-press but never
@@ -164,34 +170,42 @@ Assertions, per the design board's testing tier 2:
 12. one mobile-viewport pass: tap zones on the outer thirds,
     center-tap chrome toggle, auto-hiding chrome, the ⋮ sheet, the
     bottom-sheet drawer, and `viewport-fit=cover`;
-13. the foliate PDF path renders the smallest real PDF with
-    app-wired zoom, the app-rendered `Page N of M` footer, and
-    typography controls hidden;
-14. the pdf.js fallback pager renders a real PDF standalone;
+13. the one pdf.js pager renders the smallest real PDF: the
+    paint, the `Page N of M` footer, page turns, typography
+    controls hidden;
+14. the pager's spread arrangement pairs pages (cover alone,
+    then 2–3), reports pair footers, and steps whole spreads;
+    the standalone pager mounts and pages without the dialog;
 15. the drawer's format rows pair each Read button with an
     icon-only ⬇ download (the aria-label carries format and size;
     download-only formats carry the icon alone) and identifier
     values are the alias links (types stay plain labels,
     unmapped types render fully plain) — the reader's ℹ sheet
     shares the component;
-16. fixed-layout chrome: the desktop default opens two-up spreads
-    with the Spread/Single/Scroll layout control, single-page mode
-    renders one page, and continuous mode (the extended pdf.js
-    fallback) scrolls through lazily-painted pages; the zoom ladder
-    (fit-page → fit-width → 1.25×–4× viewport-relative rungs) walks
-    via ± steppers on both breakpoints with a fading toast
-    announcement, ctrl+scroll steps the ladder, the mobile ⋮ sheet
-    carries the Continuous-scroll switch (TOC and search work in
-    every mode — continuous resolves TOC through the kept-alive
-    book and searches the fallback's own text layer), a touch drag
-    pans the zoomed page through the renderer's native scroll, the
-    reader locks the page scroll while open (no chained scroll,
-    no phantom scrollbar), and a still touch held past 400 ms
-    drops the tap zone out of hit-testing so the browser's native
-    long-press selects the pressed word (taps page, drags pan);
-17. the scripted epub-test book's inline script does not execute —
+16. fixed-layout chrome: the desktop Spread/Single/Scroll
+    control and the mobile Continuous-scroll switch toggle the
+    pager's arrangements; continuous mode scrolls through
+    lazily-painted pages with both scroll edges reachable; the
+    zoom ladder (fit-page → fit-width → 1.25×–4×
+    viewport-relative rungs) walks via ± steppers on both
+    breakpoints with a fading toast announcement, ctrl+scroll
+    steps the ladder, TOC and search work in every mode (the
+    pager's own outline and pdf.js text layer), a touch drag
+    pans the zoomed page through the renderer's native scroll,
+    the reader locks the page scroll while open (no chained
+    scroll, no phantom scrollbar), and a still touch held past
+    400 ms drops the tap zone out of hit-testing so the
+    browser's native long-press selects the pressed word (taps
+    page, drags pan);
+17. the contextual sorts: author and series sorts share the
+    series-grouped comparator (series books by name and index,
+    standalones by title after), an author-facet arrival lands
+    series-grouped, explicit sorts win, home resets, and the
+    retired recently-read sort falls back to date-added;
+18. the scripted epub-test book's inline script does not execute —
     asserted via the CSP refusal in the console and by the marker
-    div keeping its original text inside the blob iframe.
+    div keeping its original text inside the blob iframe, on
+    both engines.
 
 The scripted target is `smoke/fixtures/epub-test.epub`, committed
 from the CC0-licensed [johnfactotum/epub-test] repo (provenance in

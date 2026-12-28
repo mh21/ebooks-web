@@ -75,10 +75,6 @@ test("the theme cycle shows three distinct states and tracks the system", async 
 test("the reader's theme control mirrors the cycle; t cycles it", async ({
   page,
 }) => {
-  test.skip(
-    test.info().project.name === "firefox",
-    "the epub-test fixture is Chromium-only (see reader.spec.js)",
-  );
   await page.emulateMedia({ colorScheme: "light" });
   await routeFixture(page, epubHost);
   await page.goto("/");

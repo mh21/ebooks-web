@@ -17,7 +17,9 @@ deploy is a file copy into the library directory.
 as a custom element. It is the only candidate that reads this
 format set natively (AZW/AZW3 verified as BOOKMOBI containers at
 the pin), ships in-book search and CFI positions, and is pure ES
-modules with no build step. The upstream API is unstable, so the
+modules with no build step. It renders EPUBs — reflowable and
+fixed-layout alike; PDFs ride the separate pdf.js pager (its
+own section below). The upstream API is unstable, so the
 dependency points at one exact commit; upgrades are deliberate,
 accompanied by a review of the declared surface (see the ambient
 `.d.ts` in the repo).
@@ -134,41 +136,44 @@ layers.
 render, plus stale `ORIGINAL_*` rows whose files no longer exist.
 
 **Decision.** Renderable formats are ranked EPUB > AZW3 > AZW >
-MOBI > FB2 > PDF; the reader opens the highest-ranked one, and the
-drawer offers Read buttons for every renderable format plus
-Download links for the rest (TXT, RTF, CBR, and friends). PDFs ride
-the same flow through foliate's adapter over a vendored pdf.js,
-with a fallback pager on the same pdf.js if the adapter fails.
-Stale `ORIGINAL_*` rows are hidden entirely.
+MOBI > FB2 > PDF; the reader opens the highest-ranked one, and
+the drawer offers a Read button per renderable format paired
+with an icon-only download anchor (the aria-label carries
+format and size; download-only formats render the anchor
+alone). Stale `ORIGINAL_*` rows are hidden entirely.
 
-## Fixed layout renders three ways, one per renderer path
+## PDFs ride one engine: the pdf.js pager
 
-**Context.** The foliate fixed-layout renderer groups two-up
-spreads on wide viewports and has no continuous mode; a spread's
-fit-width halves each page, and desktop readers legitimately want
-single pages or scrolling.
+**Context.** Waves 16–33 carried two PDF renderers — foliate's
+fxl adapter and a pdf.js "fallback" pager — accreting a
+dual-path tax: the rendition-spread mutation, the fallback
+trigger, spread-aware fit math, and engine-specific bugs that
+existed on one path only. The adapter's remaining advantage,
+native two-up spreads, was reproducible on the pager in ~80
+lines of pairing logic.
 
-**Decision.** The desktop fixed-layout toolbar carries three
-mutually exclusive modes with `aria-pressed` state. Spread is the
-default (the renderer as-is). Single page mutates the parsed
-book's `rendition.spread` to `'none'` and re-opens the renderer —
-its own native path for a book that declares single pages — so
-fit-width scales one page to the container. Continuous swaps in
-the pdf.js fallback extended with a scrolling column:
-IntersectionObserver-lazy canvases per page, the dialog zoom
-applied as the slot scale, and a `page` event feeding the
-position bar (stored progress stays foliate-CFI only — the
-fallback reports in-memory positions, never writes). Mode
-switches route through spread index 0 before the target index:
-`goToSpread` early-returns on an unchanged index while the old
-spread's frames are still mounted. Mobile gets the same choice
-as a Continuous-scroll `role="switch"` in the ⋮ sheet (portrait
-renders single pages, so spread is desktop-only); the switch
-auto-closes the sheet like every sheet action. TOC and search
-work in every mode: the book outlives the view, so continuous
-resolves TOC hrefs through the kept-alive book and jumps the
-column, while search runs over the fallback's own pdf.js text
-layer and a hit jumps to its page.
+**Decision.** Every PDF opens on the pager (the vendored
+pdf.js), in one of three arrangements — single (the default),
+spread (the cover alone, then adjacent pairs — the open-book
+convention), continuous (a lazily-painted scrolling column) —
+toggled by the desktop toolbar's three-way control and the
+mobile ⋮ sheet's Continuous-scroll switch. The fit rungs are
+defined per arrangement; fit math uses the wrap's content box
+(never the padding-inclusive client box — a fit rung that
+overflows its own chrome is a bug). Page-granular progress
+resumes; TOC outlines and text search run through the pager's
+own pdf.js handles. The adapter path, its fallback trigger, and
+the rendition-spread machinery are deleted. EPUBs keep
+foliate-js untouched — reflowable and FXL alike (FXL keeps its
+renderer-native spreads).
+
+## The interaction paradigm
+
+**Context.** The gesture stack accreted across waves; this
+section is the canonical record of what the code does. The
+smoke suite's pdf/mobile/longpress/facets specs are its
+executable index; the README's engine table is the what to
+this why.
 
 The reader is a modal: while it is open, the document behind
 carries `overflow: clip` — touchpad gestures that find nothing
@@ -183,15 +188,15 @@ sliver.
 Zoom is a ladder, not a free scale: fit-page → fit-width →
 1.25× → 1.5× → 2× → 3× → 4×, the numeric rungs being
 viewport-relative multipliers of the fit-width scale (re-resolved
-per spread), walked by ± steppers on both breakpoints and by
+per page or arrangement), walked by ± steppers on both breakpoints and by
 ctrl+scroll (one rung per accumulated gesture). The steppers are
 the only zoom control — a fading `role=status` toast naming the
 rung is the sole zoom-level display.
 
 A touch drag pans a zoomed page through the renderer's NATIVE
-scroll: `justify-content: safe center` on the fxl host (inline
+scroll: `justify-content: safe center` on the FXL-EPUB host (inline
 style beats its `:host` rule), `place-items: safe center` on
-the fallback's canvas wrap, and `align-items: safe center` on
+the pager's canvas wraps, and `align-items: safe center` on
 the continuous column's scroll wrap un-do the flex/grid
 centering trap that makes start-edge overflow unreachable, and
 host-level pointer handlers (reading `composedPath()` — host
@@ -239,17 +244,129 @@ handlers are pointer-type agnostic) and asserts the selected
 word, the first-press focus invariant, and a second press after
 a pause on both.
 
+### The zone model
+
+On coarse pointers (mobile), three absolutely-positioned zones
+cover the viewport in thirds — left and right page, center
+chrome-toggle — rendered whenever a book is open and the layout
+is not continuous (`pointer-events: auto` via `[data-active]`,
+z-index 3 under the toolbars). They exist because the content
+lives in blob iframes whose events never reach the app, so the
+app must own the touch surface. `touch-action: none` is
+deliberate: Chromium's compositor otherwise claims a touch drag
+the moment the finger moves (one pointermove, then
+pointercancel, and with nothing scrollable above the zone the
+pan dies). In continuous mode the zones are gone — the scroll
+wrap is the surface, a tap on it toggles the chrome.
+
+### Disambiguation rules
+
+- **Tap**: a zone press released without crossing the 8 px
+  movement threshold and before the 400 ms hold timer. The
+  zone's click runs (page, chrome-toggle); input fields in
+  panels are exempt from the keyboard handler, not the zones.
+- **Drag**: movement crossing 8 px. Fixed layout: pan via
+  native `scrollBy` on the fxl host (or the paged fallback's
+  canvas wrap), clamped by the browser, a decaying fling
+  (0.92/frame) on release. Reflowable: nothing (the paginator
+  owns swipe paging internally). The trailing click is
+  swallowed.
+- **Long-press**: a still press held past 400 ms. The pressed
+  zone flips to `pointer-events: none` (pointer capture keeps
+  the dialog's own events flowing) so the browser's ~500 ms
+  gesture can re-hit-test the content; the flip also clears
+  stale content selections before native can fire. The release
+  restores the zone, swallows the click, and synthesizes the
+  word where no native selection materialized (the frame at the
+  press point is focused — Firefox paints selections only for
+  the active document — a caret resolves, word boundaries
+  expand, the selection is set; a deferred re-focus survives
+  the touch stream's focus resolution). Movement after the
+  flip converts the gesture back into a drag: the zone
+  restores, the pan runs with its fling, and no selection is
+  synthesized. Real-touch long-press also fires a context menu
+  on the zone; it is suppressed on coarse pointers.
+- **Chrome**: auto-hides after 2.5 s (fine pointer) or 3.5 s
+  (coarse). Mouse moves wake it — except on coarse pointers,
+  where touch synthesizes mousemove and the wake is
+  deliberately inert: only the center tap shows it. Open
+  panels (toc, search, sheet, detail) own the screen; the
+  center-tap toggle is inert while any is open.
+- **Zoom ladder** (fixed layout): fit-page → fit-width →
+  1.25×–4× of the fit-width scale, re-resolved per spread. ±
+  steppers on both breakpoints; ctrl+scroll accumulates to one
+  rung per gesture (80 px threshold, 400 ms decay). The rung
+  toast (role=status) is the only zoom display. Reflowable
+  keeps the A−/A+ font ladder (persisted).
+- **Keyboard** (document and inside content frames): Escape
+  layers (loading close → detail → sheet → search → toc →
+  reader close), `/` search, `f` fullscreen, `t` theme,
+  Space/ArrowRight forward, ArrowLeft back — inert while
+  typing in inputs.
+- **Modal lock**: the document carries `overflow: clip` while
+  the reader is open — nothing behind can scroll, no chained
+  gestures, no phantom scrollbar.
+
+### The matrix
+
+| Content × layout × platform   | Tap                        | Drag                            | Long-press                                       | Scroll                                                           | Keyboard              |
+| ----------------------------- | -------------------------- | ------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------- | --------------------- |
+| PDF × single × mobile         | zones page / toggle        | pan (handlers; touch-action)    | canvas rasters — no text to select (known limit) | n/a (fit-page fits; zoomed = pan)                                | arrows page           |
+| PDF × spread/single × desktop | toolbar buttons            | scrollbars + wheel (native)     | n/a (no touch)                                   | wheel; ctrl+scroll = ladder                                      | full map              |
+| PDF × continuous × mobile     | content tap toggles chrome | native wrap scroll              | canvas rasters — no text to select (known limit) | native wrap scroll (both axes; safe-center keeps the start edge) | arrows scroll-by-page |
+| PDF × continuous × desktop    | toolbar buttons            | native                          | n/a                                              | native; ctrl+scroll = ladder                                     | full map              |
+| EPUB × paginated × mobile     | zones page / toggle        | nothing (paginator owns swipes) | synthesis over the section text                  | n/a                                                              | arrows page           |
+| EPUB × scrolled × mobile      | zones                      | the paginator scrolls           | synthesis                                        | native column scroll                                             | arrows page           |
+| EPUB × any × desktop          | toolbar buttons            | text selection (native)         | n/a                                              | native                                                           | full map              |
+
+Scrub: the mobile scrub bar (and desktop bottom bar) navigates
+by fraction; in continuous mode it jumps the column to the
+page the fraction names.
+
+### Engine notes
+
+Chromium and Firefox legitimately differ in three places, each
+measured and covered: Chromium's compositor claims touch drags
+(the `touch-action: none` rule above); Firefox commits the
+long-press gesture target at pointerdown (the release
+synthesis covers the first press); Firefox paints selections
+only for the active document (the focus invariant). Headless
+limits, with their invariant proxies: the CDP touch pipeline
+anchors but never expands a word selection (the synthesis
+assertions stand in for the native paint), and real-device
+compositor claims are only drivable through CDP (the touch
+drag assertions stand in for real fingers).
+
+**Why the engine matrix is shaped like it is.** Chromium is
+driven via CDP, which exposes device-emulation primitives
+(hasTouch/isMobile context options, synthesized touch
+streams); Firefox is driven via WebDriver BiDi, deliberately
+scoped to the web platform — no device-model overrides, hence
+no touch emulation; WebKit's protocol could but is not a
+project (and desktop WebKit ≠ iOS Safari). Even where emulation
+works, synthetic ≠ real: compositors may claim synthetic
+touches (the Chromium pan bug) and headless pipelines may
+anchor-but-not-expand gestures (the long-press). The strategy
+that follows: each engine verifies what it genuinely can;
+invariant proxies assert the internal machinery (zone state
+transitions, focus invariants, synthesis inputs) whose
+real-device behavior remains the human pass — the final gate.
+
 ## Reading progress lives in localStorage only
 
 **Context.** The library directory is synced read-write by other
 machines; the page must never write into it.
 
 **Decision.** Positions persist per-browser as
-`ebooks-web:progress:<uuid>` records of `{cfi, fraction, updatedAt}`.
-Reopening resumes the stored CFI exactly; a CFI that no longer
-resolves (the book changed) resets the entry to unread. Entries
-prune past a cap by recency. Cross-device sync stays a follow-up —
-it would need a write-back channel the trust model does not have.
+`ebooks-web:progress:<uuid>` records of
+`{cfi, fraction, page?, updatedAt}`. EPUBs resume the stored
+CFI exactly (a CFI that no longer resolves resets the entry to
+unread); PDFs resume page-granular — the pager reports its page
+and the record carries it. The continue-reading shelf derives
+from the same store: in-progress books (0 < fraction < 1),
+newest first. Entries prune past a cap by recency. Cross-device
+sync stays a follow-up — it would need a write-back channel the
+trust model does not have.
 
 ## Navigation state lives in the URL
 
@@ -257,13 +374,15 @@ it would need a write-back channel the trust model does not have.
 link to a book fails the most basic web expectations.
 
 **Decision.** The query string carries the catalog state (search,
-facets, sort); the hash addresses a selection — `#book/<uuid>`
-opens the detail drawer, `#read/<uuid>` opens the reader at its
-stored position. Filtering and sorting use `replaceState` (no
+the author/series/tag/format/language facets, the sort); the hash
+addresses a selection — `#book/<uuid>` opens the detail drawer,
+`#read/<uuid>` opens the reader at its stored position. Filtering
+and sorting use `replaceState` (no
 history spam); opening a panel pushes an entry, so the browser back
 button closes it. Page load and `popstate` parse the URL into the
 view; the apply path never writes the URL back, so history cannot
-loop.
+loop. Retired keys (the removed "recent" sort) fall back to the
+default — old links land on a working view.
 
 ## Facet dropdowns are conjunctive
 
@@ -279,19 +398,25 @@ can still conflict with a facet; that case renders an explicit
 empty state with a clear-filters action rather than a silent blank
 grid.
 
-## Date-added ordering, with a continue-reading strip
+## Date added by default; context sorts; a continue-reading strip
 
-**Context.** Sorting by title is stable but says nothing; sorting
-by "recently read" is unstable — it reshuffles as positions update,
-and finished books fall off the view.
+**Context.** Sorting by title is stable but says nothing; a
+per-device "recently read" sort misled against user
+expectations (removed — old links fall back to the default,
+never a broken state).
 
-**Decision.** The default sort is date added, newest first, with a
-deterministic tiebreak (author, then title sort key) — a library's
-newest additions are the most likely intent on a bare load.
-Resuming gets its own home: a horizontally scrolling strip above
-the grid lists books with unfinished positions (newest activity
-first, capped), shown only on the unfiltered view, each click
-opening the reader at the stored position.
+**Decision.** Five sorts: date added (the default, newest
+first, deterministic tiebreaks), title, author, series,
+rating. The two author/series sorts share one nested
+comparator — series books grouped first (name, index),
+standalones after by title — so an author block reads their
+series in order, and a single-series view is pure
+index-ascending. Facet arrivals derive the sort while not
+user-explicit: an author or series facet anywhere in the set →
+series-grouped; any other facet → title; unfiltered → date
+added. Resuming gets its own home: a strip above the grid
+lists unfinished books (newest activity first, capped),
+unfiltered view only.
 
 ## Testing follows a tier ladder, and every human find becomes an assertion
 

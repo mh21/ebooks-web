@@ -593,22 +593,24 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(chromeBefore);
 
-  // Back to paginated: the switch flips off, the zones return and
-  // page again.
+  // Back to paginated: the switch flips off (single pages on the one
+  // pager), the zones return and page again. The continuous walk
+  // ended at the book's last page — scrub home first so the tap has
+  // somewhere to go.
   const sheet4 = await openSheet();
   await sheet4.locator(".switch").click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
-    .toBe("spread");
-  await expect
-    .poll(async () => (await readerState(page))?.fallback)
-    .toBe(false);
+    .toBe("single");
   await expect(page.locator("reader-dialog [data-tapzone]")).toHaveCount(3);
-  const section = (await readerState(page))?.location?.section?.current ?? 0;
+  await page.locator("reader-dialog .scrubber").fill("0.05");
+  await expect
+    .poll(async () => (await readerState(page))?.location?.section?.current)
+    .toBe(0);
   await page.touchscreen.tap(330, 400);
   await expect
     .poll(async () => (await readerState(page))?.location?.section?.current)
-    .toBeGreaterThan(section);
+    .toBeGreaterThan(0);
 });
 
 test("the reflowable sheet carries TOC and search but no layout switch", async ({
@@ -636,13 +638,15 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   await waitForReaderOpen(page);
   const scroll = () =>
     page.evaluate(() => {
-      const view = document
-        .querySelector("catalog-app")
-        ?.shadowRoot?.querySelector("reader-dialog")
-        ?.shadowRoot?.querySelector("foliate-view");
+      const wrap =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
       return {
-        left: view?.renderer?.scrollLeft ?? -1,
-        top: view?.renderer?.scrollTop ?? -1,
+        left: wrap?.scrollLeft ?? -1,
+        top: wrap?.scrollTop ?? -1,
       };
     });
 
@@ -692,13 +696,15 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   if (test.info().project.name !== "firefox") {
     const centerScroll = () =>
       page.evaluate(() => {
-        const r = document
-          .querySelector("catalog-app")
-          ?.shadowRoot?.querySelector("reader-dialog")
-          ?.shadowRoot?.querySelector("foliate-view")?.renderer;
-        if (!r) return;
-        r.scrollLeft = (r.scrollWidth - r.clientWidth) / 2;
-        r.scrollTop = (r.scrollHeight - r.clientHeight) / 2;
+        const wrap =
+          document
+            .querySelector("catalog-app")
+            ?.shadowRoot?.querySelector("reader-dialog")
+            ?.shadowRoot?.querySelector("pdf-fallback")
+            ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
+        if (!wrap) return;
+        wrap.scrollLeft = (wrap.scrollWidth - wrap.clientWidth) / 2;
+        wrap.scrollTop = (wrap.scrollHeight - wrap.clientHeight) / 2;
       });
     const touchDrag = async (x0, y0, dx, dy) => {
       const cdp = await page.context().newCDPSession(page);
