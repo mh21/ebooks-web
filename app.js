@@ -1559,68 +1559,18 @@ class PdfFallback extends LitElement {
               ></div>`,
           )}
         </div>
-        <div class="pager">
-          <span class="page-indicator">
-            Page ${this.page} of ${this.pageCount || "?"}
-          </span>
-        </div>
       `;
     }
     if (this.mode === "spread") {
-      const label = this.pageLabel() || "?";
-      const at = Math.max(0, this.#spreadOf(this.page));
-      const table = this.#spreadTable;
       return html`
         <div class="canvas-wrap spread-wrap">
           <div class="spread-row"></div>
-        </div>
-        <div class="pager">
-          <button
-            class="icon"
-            aria-label="Previous spread"
-            ?disabled=${at <= 0}
-            @click=${() => this.prev()}
-          >
-            ◀
-          </button>
-          <span class="page-indicator">
-            ${label} of ${this.pageCount || "?"}
-          </span>
-          <button
-            class="icon"
-            aria-label="Next spread"
-            ?disabled=${at >= table.length - 1}
-            @click=${() => this.next()}
-          >
-            ▶
-          </button>
         </div>
       `;
     }
     return html`
       <div class="canvas-wrap">
         <canvas></canvas>
-      </div>
-      <div class="pager">
-        <button
-          class="icon"
-          aria-label="Previous page"
-          ?disabled=${this.page <= 1}
-          @click=${() => this.prev()}
-        >
-          ◀
-        </button>
-        <span class="page-indicator">
-          Page ${this.page} of ${this.pageCount || "?"}
-        </span>
-        <button
-          class="icon"
-          aria-label="Next page"
-          ?disabled=${this.page >= this.pageCount}
-          @click=${() => this.next()}
-        >
-          ▶
-        </button>
       </div>
     `;
   }
@@ -1644,10 +1594,18 @@ class PdfFallback extends LitElement {
       padding: 1rem;
     }
     canvas {
-      box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
+      /* No page shadows: pages render edge-to-edge clean. */
     }
-    /* The dark theme inverts the raster like the foliate pages; the
-    canvas bakes images in, so the whole page inverts. */
+    /* The U14 dark-theme pattern on a raster: the page area carries
+    the theme inversion (the page bed goes dark-mode like the EPUB
+    container filter does), and the canvas counter-inverts — the
+    net rendering is the page as printed, artwork true-color, in a
+    dark surround. */
+    :host([dark]) .canvas-wrap,
+    :host([dark]) .spread-wrap,
+    :host([dark]) .scroll-wrap {
+      filter: invert(1) hue-rotate(180deg);
+    }
     :host([dark]) canvas {
       filter: invert(1) hue-rotate(180deg);
     }
@@ -1661,13 +1619,13 @@ class PdfFallback extends LitElement {
       its start edge scrollable — plain center leaves the left
       border unreachable by construction (the flexbox trap). */
       align-items: safe center;
-      gap: 1rem;
+      /* Seamless flow: no gap between pages in the column. */
+      gap: 0;
       padding: 1rem;
     }
     .page-slot {
       flex-shrink: 0;
       background: white;
-      box-shadow: 0 2px 16px rgb(0 0 0 / 0.35);
     }
     .page-slot canvas {
       display: block;
@@ -1683,36 +1641,6 @@ class PdfFallback extends LitElement {
     }
     .spread-row canvas {
       display: block;
-    }
-    .pager {
-      display: flex;
-      gap: 0.75rem;
-      align-items: center;
-      justify-content: center;
-      padding: 0.4rem max(0.75rem, env(safe-area-inset-right)) 0.4rem
-        max(0.75rem, env(safe-area-inset-left));
-      padding-block-end: max(0.4rem, env(safe-area-inset-bottom));
-      border-top: 1px solid var(--border);
-      background: var(--surface);
-    }
-    .pager button {
-      min-block-size: 44px;
-      min-inline-size: 44px;
-      border: 0;
-      border-radius: 8px;
-      background: transparent;
-      color: var(--fg);
-      font: inherit;
-      cursor: pointer;
-    }
-    .pager button:disabled {
-      opacity: 0.4;
-      cursor: default;
-    }
-    .page-indicator {
-      color: var(--muted);
-      min-inline-size: 8rem;
-      text-align: center;
     }
     .fallback-error {
       flex: 1;
@@ -4785,6 +4713,22 @@ class CatalogApp extends LitElement {
   };
 
   /**
+   * The search's inline ✕: clears the query AND the pending
+   * debounce (a timer left running resurrects the cleared query
+   * past the click — the stale-timer lesson), applies the empty
+   * filter, and updates the URL per the replaceState convention.
+   */
+  #clearSearch = () => {
+    clearTimeout(this.#searchTimer);
+    this.search = "";
+    const input = /** @type {HTMLInputElement | null} */ (
+      this.renderRoot.querySelector("input.search")
+    );
+    if (input) input.value = "";
+    this.#writeUrl("replace");
+  };
+
+  /**
    * @param {keyof CatalogApp["filters"]} facet
    * @param {Event} event
    */
@@ -4905,13 +4849,27 @@ class CatalogApp extends LitElement {
           aria-label="Ebooks home"
           >Ebooks</a
         >
-        <input
-          class="search"
-          type="search"
-          placeholder="Search title, author, series, tag…"
-          aria-label="Search books"
-          @input=${this.#onSearch}
-        />
+        <div class="search-wrap">
+          <input
+            class="search"
+            type="search"
+            placeholder="Search title, author, series, tag…"
+            aria-label="Search books"
+            @input=${this.#onSearch}
+          />
+          ${
+            this.search
+              ? html`<button
+                  class="search-clear"
+                  aria-label="Clear search"
+                  title="Clear search"
+                  @click=${this.#clearSearch}
+                >
+                  ✕
+                </button>`
+              : nothing
+          }
+        </div>
         <select
           class="sort"
           aria-label="Sort books"
@@ -5142,17 +5100,43 @@ class CatalogApp extends LitElement {
       color: var(--accent);
       outline-offset: 2px;
     }
+    .search-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      min-inline-size: 7rem;
+    }
     .search {
       flex: 1;
       min-inline-size: 7rem;
       min-block-size: 44px;
       box-sizing: border-box;
-      padding: 0 0.75rem;
+      padding: 0 2.25rem 0 0.75rem;
       border: 1px solid var(--border);
       border-radius: 10px;
       background: var(--bg);
       color: var(--fg);
       font: inherit;
+    }
+    /* The native clear would double the affordance. */
+    .search::-webkit-search-cancel-button {
+      display: none;
+    }
+    .search-clear {
+      position: absolute;
+      inset-inline-end: 0;
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      cursor: pointer;
+    }
+    .search-clear:hover,
+    .search-clear:focus-visible {
+      color: var(--fg);
     }
     select,
     .theme {

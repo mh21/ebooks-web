@@ -519,8 +519,8 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
 
   // Search in continuous mode: the fallback's text layer finds the
   // query and a hit jumps the column.
-  const indicator = page.locator("reader-dialog .page-indicator");
-  await expect(indicator).toContainText(/Page 1 of \d+/);
+  const indicator = page.locator("reader-dialog .scrubbar .position.compact");
+  await expect(indicator).toContainText(/1\/\d+/);
   const openSearch = async () => {
     const s = await openSheet();
     await s.locator(".control", { hasText: "Search" }).click();
@@ -545,7 +545,7 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   await lastGroup.locator(".hit").first().click();
   await expect
     .poll(async () =>
-      Number((await indicator.innerText()).match(/Page (\d+)/)?.[1] ?? 0),
+      Number((await indicator.innerText()).match(/(\d+)\/\d+/)?.[1] ?? 0),
     )
     .toBe(targetPage);
 
@@ -558,11 +558,11 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   await page.keyboard.press("Escape");
 
   // The scrub bar renders in continuous mode and scrubs the column.
-  const total = Number((await indicator.innerText()).split("of")[1]?.trim());
+  const total = Number((await indicator.innerText()).split("/")[1]?.trim());
   await page.locator("reader-dialog .scrubber").fill("0.9");
   await expect
     .poll(async () => (await indicator.innerText()).trim())
-    .toContain(`Page ${Math.ceil(0.9 * total)} of ${total}`);
+    .toContain(`${Math.ceil(0.9 * total)}/${total}`);
 
   // Scrolling walks the pages.
   for (let i = 0; i < 2; i++) {
@@ -578,7 +578,7 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   }
   await expect
     .poll(async () =>
-      Number((await indicator.innerText()).match(/Page (\d+)/)?.[1] ?? 0),
+      Number((await indicator.innerText()).match(/(\d+)\/\d+/)?.[1] ?? 0),
     )
     .toBeGreaterThanOrEqual(3);
 
@@ -789,4 +789,35 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   await expect
     .poll(async () => (await readerState(page))?.location?.section?.current)
     .toBeGreaterThan(section);
+});
+
+test("one bottom bar: the chrome bar carries the position (U43)", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await waitForReaderOpen(page);
+  // The consolidation's static position bar is deleted outright:
+  // the pager renders no bottom bar of its own.
+  await expect(page.locator("reader-dialog pdf-fallback .pager")).toHaveCount(
+    0,
+  );
+  // Chrome shown: exactly one bottom bar - the scrub bar - with the
+  // position label inside it.
+  const bar = page.locator("reader-dialog .scrubbar");
+  await expect(bar).toBeVisible();
+  await expect(bar.locator(".position.compact")).toContainText(/1\/\d+/);
+  // Chrome hidden: no bottom bar exists in the viewport at all.
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(false);
+  await expect(bar).toBeHidden();
+  // Tap shows it again - the same bar, the same place.
+  await page.touchscreen.tap(195, 400);
+  await expect
+    .poll(async () => (await readerState(page))?.chromeVisible)
+    .toBe(true);
+  await expect(bar).toBeVisible();
+  await expect(bar.locator(".position.compact")).toContainText(/1\/\d+/);
 });

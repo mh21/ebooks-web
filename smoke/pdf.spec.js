@@ -44,9 +44,9 @@ test("a PDF opens on the pager with the page footer and a paint", async ({
     .poll(async () => (await readerState(page))?.layoutMode)
     .toBe("single");
 
-  // The footer is the pager's Page N of M (compact on mobile, full in
-  // the bottom bar on desktop).
-  const indicator = page.locator("reader-dialog .page-indicator");
+  // The position label rides the chrome bottom bar (one bar, one
+  // lifecycle - the pager's static duplicate is gone).
+  const indicator = page.locator("reader-dialog .toolbar.bottom .position");
   await expect(indicator).toContainText(/Page 1 of \d+/);
 
   // The page actually paints (a blank render must fail even when the
@@ -215,6 +215,22 @@ test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
       }),
     )
     .toContain("invert");
+  // The U14 pattern on a raster: the page AREA carries the theme
+  // inversion and the canvas counter-inverts — the net rendering
+  // is true-color artwork (one inversion alone color-inverts it).
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const wrap =
+          document
+            .querySelector("catalog-app")
+            ?.shadowRoot?.querySelector("reader-dialog")
+            ?.shadowRoot?.querySelector("pdf-fallback")
+            ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
+        return wrap ? getComputedStyle(wrap).filter : null;
+      }),
+    )
+    .toContain("invert");
 });
 
 test("a PDF on a mobile viewport opens fit-width", async ({ page }) => {
@@ -351,9 +367,9 @@ test("single mode: one page at a time, fit-width fills the wrap; spread pairs pa
   await expect(singleBtn).toHaveAttribute("aria-pressed", "false");
   await expect.poll(section).toBe(1);
   await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(2);
-  await expect(page.locator("reader-dialog .page-indicator")).toContainText(
-    /2–3 of \d+/,
-  );
+  await expect(
+    page.locator("reader-dialog .toolbar.bottom .position"),
+  ).toContainText(/2–3 of \d+/);
 
   // Spread-boundary paging steps whole spreads (a third spread only
   // exists when the book has more pages than the cover plus pair).
@@ -400,7 +416,11 @@ test("continuous mode scrolls through lazily-painted pages", async ({
         wrapWidth: wrap?.clientWidth ?? 0,
         slotWidth: slot?.getBoundingClientRect().width ?? 0,
         indicator:
-          el?.shadowRoot?.querySelector(".page-indicator")?.textContent ?? "",
+          document
+            .querySelector("catalog-app")
+            ?.shadowRoot?.querySelector("reader-dialog")
+            ?.shadowRoot?.querySelector(".toolbar.bottom .position")
+            ?.textContent ?? "",
       };
     });
 
@@ -647,17 +667,14 @@ test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
       }
       return false;
     };
-    const indicator = () =>
-      el.shadowRoot?.querySelector(".page-indicator")?.textContent ?? "";
-    // Wait for the first paint (not just the page count): concurrent
-    // renders would race the canvas otherwise.
-    const loaded = await waitFor(
-      () => /of \d+/.test(indicator()) && el.painted && !el.error,
-    );
-    const first = indicator();
+    // Wait for the first paint: concurrent renders would race the
+    // canvas otherwise. The static position bar is deleted (U43) -
+    // the page state is the element's own.
+    const loaded = await waitFor(() => el.painted && !el.error);
+    const first = el.page;
     el.next?.();
-    await waitFor(() => indicator() !== first && el.painted);
-    const second = indicator();
+    await waitFor(() => el.page !== first && el.painted);
+    const second = el.page;
     el.setZoom?.("fit-page");
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const canvas = el.shadowRoot?.querySelector("canvas");
@@ -678,6 +695,6 @@ test("the pdf.js fallback pager renders a real PDF", async ({ page }) => {
   expect(result.loaded).toBe(true);
   expect(result.painted).toBe(true);
   expect(result.inked).toBeGreaterThan(0);
-  expect(result.first).toMatch(/Page 1 of \d+/);
-  expect(result.second).toMatch(/Page 2 of \d+/);
+  expect(result.first).toBe(1);
+  expect(result.second).toBe(2);
 });

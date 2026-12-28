@@ -599,3 +599,36 @@ test("the retired recently-read sort is gone; old links fall back", async ({
   await gridReady(page);
   await expect(page.locator("select.sort")).toHaveValue("date");
 });
+
+test("the search input's inline clear cancels the debounce and the URL", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const clear = page.locator("catalog-app .search-clear");
+  // Absent while empty.
+  await expect(clear).toHaveCount(0);
+  // Type: the ✕ appears.
+  await page.fill("input.search", records[0].title);
+  await page.waitForTimeout(400);
+  await expect(clear).toBeVisible();
+  // An active facet survives the clear (search-scoped, not
+  // clear-all).
+  await page.locator("select.facet").nth(0).selectOption(records[0].authors[0]);
+  await page.waitForTimeout(400);
+  // Click: the input empties, the URL drops q, the grid stays
+  // facet-filtered only, and no stale timer resurrects the query
+  // past the debounce window.
+  await clear.click();
+  await expect(page.locator("input.search")).toHaveValue("");
+  expect(url(page).searchParams.get("q")).toBeNull();
+  const facetBooks = records.filter((r) =>
+    r.authors.includes(records[0].authors[0]),
+  );
+  await expect(page.locator(".card")).toHaveCount(facetBooks.length);
+  await page.waitForTimeout(400);
+  await expect(page.locator(".card")).toHaveCount(facetBooks.length);
+  expect(await page.locator("input.search").inputValue()).toBe("");
+  // Absent again once empty.
+  await expect(clear).toHaveCount(0);
+});
