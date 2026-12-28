@@ -12,6 +12,26 @@ import {
   test,
 } from "./helpers.js";
 
+/**
+ * Poll a measurement until its condition holds. CI runners lose
+ * fixed-wait races against pdf.js's asynchronous paint (the dialog
+ * state flips before the canvas lands), so paint-dependent
+ * assertions wait on their own condition, never on elapsed time.
+ * The measure returns its value when satisfied, null to retry.
+ * @param {() => Promise<unknown>} measure
+ * @param {{timeout?: number, interval?: number}} options
+ */
+const pollFor = async (measure, { timeout = 20_000, interval = 150 } = {}) => {
+  const start = Date.now();
+  for (;;) {
+    const value = await measure();
+    if (value) return value;
+    if (Date.now() - start > timeout)
+      throw new Error("pollFor: condition never met");
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+};
+
 test("a PDF opens through the foliate adapter with zoom and page footer", async ({
   page,
 }) => {
@@ -30,21 +50,31 @@ test("a PDF opens through the foliate adapter with zoom and page footer", async 
 
   // The page actually paints: canvas ink and a non-empty text layer
   // (a blank render must fail even when the structure looks right).
+  // The paint is asynchronous — the state flips before pdf.js lands
+  // the canvas — so the measurement polls its own condition (CI
+  // runners lose the fixed-wait race; local machines win it).
   const frame = page.frames().find((f) => f.url().startsWith("blob:"));
   expect(frame).toBeTruthy();
-  const painted = await frame.evaluate(() => {
-    const canvas = document.querySelector("canvas");
-    if (!canvas) return { inked: -1, text: "" };
-    const ctx = canvas.getContext("2d");
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let inked = 0;
-    for (let p = 0; p < data.length; p += 40) {
-      if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
-    }
-    return {
-      inked,
-      text: document.querySelector(".textLayer")?.textContent ?? "",
-    };
+  const measurePaint = () =>
+    frame
+      .evaluate(() => {
+        const canvas = document.querySelector("canvas");
+        if (!canvas) return { inked: 0, text: "" };
+        const ctx = canvas.getContext("2d");
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let inked = 0;
+        for (let p = 0; p < data.length; p += 40) {
+          if (data[p] < 240 || data[p + 1] < 240 || data[p + 2] < 240) inked++;
+        }
+        return {
+          inked,
+          text: document.querySelector(".textLayer")?.textContent ?? "",
+        };
+      })
+      .catch(() => ({ inked: 0, text: "" }));
+  const painted = await pollFor(async () => {
+    const m = await measurePaint();
+    return m.inked > 0 && m.text.length > 0 ? m : null;
   });
   expect(painted.inked).toBeGreaterThan(0);
   expect(painted.text.length).toBeGreaterThan(0);
@@ -184,18 +214,21 @@ test("dark theme counter-inverts the PDF page canvases", async ({ page }) => {
   await page.reload();
   await openThroughUi(page, smallestPdf.record, "PDF");
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
-  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
-  expect(frame).toBeTruthy();
+  // The frame mounts and the canvas paints asynchronously after the
+  // state flips — re-find both inside the poll (CI runners lose the
+  // fixed-order race).
   await expect
-    .poll(async () =>
-      frame
-        ? await frame.evaluate(
-            () =>
-              document.querySelector("canvas") &&
-              getComputedStyle(document.querySelector("canvas")).filter,
-          )
-        : null,
-    )
+    .poll(async () => {
+      const frame = page.frames().find((f) => f.url().startsWith("blob:"));
+      return frame
+        ? await frame
+            .evaluate(() => {
+              const canvas = document.querySelector("canvas");
+              return canvas ? getComputedStyle(canvas).filter : null;
+            })
+            .catch(() => null)
+        : null;
+    })
     .toContain("invert");
 });
 
@@ -294,21 +327,26 @@ test("single-page mode: one page at a time, fit-width fills the container", asyn
 
   // fit-width fills the container with the single page: the canvas
   // CSS width tracks the renderer width (one + step from the
-  // fit-page default lands on the fit-width rung).
+  // fit-page default lands on the fit-width rung). The pdf.js
+  // re-render is asynchronous — the zoomMode poll passes on the
+  // state — so the width measurement polls its own condition.
   await page
     .locator('reader-dialog .desktop-controls [aria-label="Zoom in"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
-  const frame = page.frames().find((f) => f.url().startsWith("blob:"));
-  expect(frame).toBeTruthy();
-  const canvasWidth = frame
-    ? await frame.evaluate(
+  const canvasWidth = await pollFor(async () => {
+    const liveFrame = page.frames().find((f) => f.url().startsWith("blob:"));
+    if (!liveFrame) return null;
+    const width = await liveFrame
+      .evaluate(
         () =>
           document.querySelector("canvas")?.getBoundingClientRect().width ?? 0,
       )
-    : 0;
+      .catch(() => 0);
+    return width > (await rendererSpread()).width - 8 ? width : null;
+  });
   const rendererWidth = (await rendererSpread()).width;
   expect(canvasWidth).toBeGreaterThan(rendererWidth - 8);
   expect(canvasWidth).toBeLessThanOrEqual(rendererWidth + 2);
@@ -391,8 +429,13 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   await expect
     .poll(async () => (await readerState(page))?.zoomMode)
     .toBe("fit-width");
-  const initial = await probe();
-  expect(initial.painted).toBeGreaterThan(0);
+  // The lazy paint is asynchronous (the zoomMode poll passes on
+  // the state) — the measurement polls its own condition; CI
+  // runners lose fixed-wait races.
+  const initial = await pollFor(async () => {
+    const p = await probe();
+    return p.painted > 0 ? p : null;
+  });
   expect(initial.painted).toBeLessThan(initial.slots);
 
   // Page through with the keyboard: each press scrolls one page,
