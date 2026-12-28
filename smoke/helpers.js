@@ -316,6 +316,42 @@ export const facetSelect = (page, label) =>
   page.locator(`select.facet[aria-label="Filter by ${label}"]`);
 
 /**
+ * Click a link whose card may sit in a content-visibility-skipped
+ * region of a long grid: scroll it into view via the native call
+ * (Playwright's own scrollIntoViewIfNeeded is a no-op for skipped
+ * content on WebKit) and wait for the layout to settle — rendering
+ * newly-visible cards shifts the grid (contain-intrinsic-size
+ * estimates vs real heights), and a click dispatched into that
+ * window lands on a neighboring card. A real user scrolls and the
+ * layout settles before their tap.
+ * @param {import("@playwright/test").Page} page
+ * @param {import("@playwright/test").Locator} locator
+ */
+export async function settleClick(page, locator) {
+  await locator.evaluate((el) => {
+    // scrollIntoViewIfNeeded is a WebKit/Chromium API; Firefox
+    // ships only the standard method (block: nearest mirrors the
+    // ifNeeded semantics).
+    if (el.scrollIntoViewIfNeeded) el.scrollIntoViewIfNeeded();
+    else el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  await expect
+    .poll(
+      async () => {
+        const before = await locator.boundingBox();
+        await page.waitForTimeout(150);
+        const after = await locator.boundingBox();
+        return (
+          !!before && !!after && before.x === after.x && before.y === after.y
+        );
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  await locator.click();
+}
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

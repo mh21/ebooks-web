@@ -90,7 +90,7 @@ test("an EPUB opens with progress advancing", async ({ page }) => {
 
 test("aborting mid-download cancels the fetch cleanly", async ({ page }) => {
   test.skip(
-    test.info().project.name === "firefox",
+    test.info().project.name !== "chromium",
     "the CDP network throttle is Chromium-only",
   );
   await page.goto("/");

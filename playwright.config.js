@@ -24,20 +24,36 @@ export default defineConfig({
     stdout: "ignore",
     stderr: "ignore",
   },
-  // Two standing engines. The Firefox project exists for exactly the
+  // Three standing engines. The Firefox project exists for exactly the
   // class of bugs Chromium cannot show (the phantom scroll that
   // became the modal lock; the first-press long-press of U31).
-  // workers: 1 runs the projects sequentially against one server.
-  // testIgnore scopes what Firefox cannot genuinely drive: the
-  // mobile suite (isMobile emulation and touchscreen taps are
-  // Chromium-only) and the per-book example audit (the Chromium
-  // sweep). Everything else runs on both engines.
+  // WebKit exists as the closest CI approximation of Safari's
+  // engine family (the user reads on iPad): desktop WebKit ≈
+  // Safari's engine, not iOS Safari's device behaviors — the
+  // human pass stays final. workers: 1 runs the projects
+  // sequentially against one server. testIgnore scopes what each
+  // engine cannot genuinely drive: the mobile suite (isMobile
+  // emulation and touchscreen taps are Chromium-only; WebKit
+  // supports hasTouch but not isMobile, so the mobile specs stay
+  // Chromium's), the per-book example audit (the Chromium sweep),
+  // and — for WebKit — the long-press suite (its gesture
+  // synthesis is Chromium-CDP/Firefox-pointer specific; the
+  // reader-cross-engine spec is the floor).
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
     {
       name: "firefox",
       use: { browserName: "firefox" },
       testIgnore: ["**/mobile.spec.js", "**/example-audit.spec.js"],
+    },
+    {
+      name: "webkit",
+      use: { browserName: "webkit" },
+      testIgnore: [
+        "**/mobile.spec.js",
+        "**/example-audit.spec.js",
+        "**/longpress.spec.js",
+      ],
     },
   ],
 });

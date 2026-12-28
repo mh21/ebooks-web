@@ -12,7 +12,7 @@ setup:
 	$(REQUIRE_LIBRARY)
 	npm install
 	cp "$(DB_SOURCE)" tests/metadata.db
-	npx playwright install chromium firefox
+	npx playwright install chromium firefox webkit
 
 test:
 	node --test

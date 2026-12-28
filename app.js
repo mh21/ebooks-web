@@ -5251,10 +5251,14 @@ class CatalogApp extends LitElement {
     }
     /* An active filter reads as a pressed toggle — the wave-25
     treatment, breakpoint-independent: accent tint plus an inset
-    ring, in the bar's shared rule so both breakpoints carry it. */
+    ring, in the bar's shared rule so both breakpoints carry it.
+    WebKit does not paint box-shadow on native selects; the accent
+    border carries the ring there (and hides inside the ring
+    elsewhere). */
     select.facet[data-active] {
       background: color-mix(in srgb, var(--accent) 18%, transparent);
       color: var(--accent);
+      border-color: var(--accent);
       box-shadow: inset 0 0 0 1px var(--accent);
     }
     .count {

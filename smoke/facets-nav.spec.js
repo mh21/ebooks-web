@@ -13,6 +13,7 @@ import {
   records,
   routeFixture,
   seriesOrder,
+  settleClick,
   test,
   waitForReaderOpen,
 } from "./helpers.js";
@@ -499,13 +500,14 @@ test("metadata links navigate to a fresh context; dropdowns narrow", async ({
   expect(url(page).searchParams.get("series")).toBeNull();
 
   // From the fresh tag shelf, an author link on a tile goes to the
-  // author's own shelf.
+  // author's own shelf. The target card can sit deep in the
+  // content-visibility-skipped grid — settle-scroll before the
+  // click (raw clicks land on a neighboring card on WebKit).
   const taggedAuthor = tagBooks[0].authors[0];
-  await page
-    .locator(".card .authors a")
-    .filter({ hasText: taggedAuthor })
-    .first()
-    .click();
+  await settleClick(
+    page,
+    page.locator(".card .authors a").filter({ hasText: taggedAuthor }).first(),
+  );
   const authorBooks = records.filter((r) => r.authors.includes(taggedAuthor));
   await expect(page.locator(".card")).toHaveCount(authorBooks.length);
   const authorParams = url(page).searchParams;
@@ -716,15 +718,25 @@ test("active facets lead the bar; the facet clear is conditional", async ({
   await expect(clear).toBeVisible();
 
   // The active dropdown carries the highlighted state — the
-  // wave-25 pressed treatment: accent tint plus an inset ring.
+  // wave-25 pressed treatment: accent tint plus an inset ring
+  // (WebKit paints no box-shadow on native selects; the accent
+  // border carries the ring there).
   await expect(page.locator("select.facet[data-active]")).toHaveCount(1);
   const activeSelect = facetSelect(page, "Format");
   await expect(activeSelect).toHaveAttribute("data-active", "");
-  // Computed shadows normalize ("... 0px 0px 0px 1px inset") —
-  // assert the inset ring exists, not its spelling.
-  expect(
-    await activeSelect.evaluate((el) => getComputedStyle(el).boxShadow),
-  ).toContain("inset");
+  const activeStyles = await activeSelect.evaluate((el) => ({
+    boxShadow: getComputedStyle(el).boxShadow,
+    borderColor: getComputedStyle(el).borderColor,
+  }));
+  const idleBorder = await facetSelect(page, "Author").evaluate(
+    (el) => getComputedStyle(el).borderColor,
+  );
+  expect(activeStyles.borderColor).not.toBe(idleBorder);
+  if (test.info().project.name !== "webkit") {
+    // Computed shadows normalize ("... 0px 0px 0px 1px inset") —
+    // assert the inset ring exists, not its spelling.
+    expect(activeStyles.boxShadow).toContain("inset");
+  }
   expect(
     await activeSelect.evaluate((el) => getComputedStyle(el).color),
   ).not.toBe(

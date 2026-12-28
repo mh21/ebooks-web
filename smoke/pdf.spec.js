@@ -129,6 +129,9 @@ test("the zoom ladder walks, clamps, and announces each rung", async ({
   const rung = async () => (await readerState(page))?.zoomMode;
 
   // Walk up: each press lands on the next rung, the toast naming it.
+  // The toast's class assertions come first: the show class fades
+  // shortly after the bump, and the state poll's relayout wait can
+  // outlast it (a WebKit-under-load find).
   const up = /** @type {[string | number, string][]} */ ([
     ["fit-width", "fit width"],
     [1.25, "125%"],
@@ -139,9 +142,9 @@ test("the zoom ladder walks, clamps, and announces each rung", async ({
   ]);
   for (const [value, label] of up) {
     await zoomIn.click();
-    await expect.poll(rung).toBe(value);
     await expect(toast).toHaveClass(/show/);
     await expect(toast).toHaveText(label);
+    await expect.poll(rung).toBe(value);
   }
   // Clamped at the top: another + keeps the 400% rung.
   await zoomIn.click();
@@ -159,8 +162,8 @@ test("the zoom ladder walks, clamps, and announces each rung", async ({
   ]);
   for (const [value, label] of down) {
     await zoomOut.click();
-    await expect.poll(rung).toBe(value);
     await expect(toast).toHaveText(label);
+    await expect.poll(rung).toBe(value);
   }
   await zoomOut.click();
   await page.waitForTimeout(200);

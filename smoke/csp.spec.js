@@ -32,22 +32,31 @@ test("the scripted epub-test book does not execute its script", async ({
 
   // The book's section renders in a same-origin blob iframe, which
   // the suite can reach directly — no closed-shadow piercing needed.
+  // WebKit's fixture init churns the section frame in and out of
+  // existence while the CSP refusals land; the generous timeout
+  // rides the churn (the initial-load lesson).
   await expect
-    .poll(() => page.frames().filter((f) => f.url().startsWith("blob:")).length)
+    .poll(
+      () => page.frames().filter((f) => f.url().startsWith("blob:")).length,
+      { timeout: 30_000 },
+    )
     .toBeGreaterThan(0);
   const contentFrame = page
     .frames()
     .find((frame) => frame.url().startsWith("blob:"));
   expect(contentFrame).toBeTruthy();
 
-  // The CSP refused the inline script (the wording varies by engine).
+  // The CSP refused the inline script (the wording varies by
+  // engine: Chromium "Executing inline script violates…", Firefox
+  // names "inline script", WebKit says "Refused to execute a
+  // script … script-src directive" — any CSP refusal naming a
+  // script is the same event).
   await expect
     .poll(
       () =>
         consoleErrors.filter(
           (text) =>
-            text.includes("inline script") &&
-            text.includes("Content Security Policy"),
+            text.includes("script") && text.includes("Content Security Policy"),
         ).length,
     )
     .toBeGreaterThan(0);

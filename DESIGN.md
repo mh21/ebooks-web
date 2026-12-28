@@ -350,32 +350,44 @@ page the fraction names.
 
 ### Engine notes
 
-Chromium and Firefox legitimately differ in three places, each
-measured and covered: Chromium's compositor claims touch drags
-(the `touch-action: none` rule above); Firefox commits the
-long-press gesture target at pointerdown (the release
-synthesis covers the first press); Firefox paints selections
-only for the active document (the focus invariant). Headless
-limits, with their invariant proxies: the CDP touch pipeline
-anchors but never expands a word selection (the synthesis
-assertions stand in for the native paint), and real-device
-compositor claims are only drivable through CDP (the touch
-drag assertions stand in for real fingers).
+Chromium, Firefox, and WebKit legitimately differ, each
+difference measured and covered: Chromium's compositor claims
+touch drags (the `touch-action: none` rule above); Firefox
+commits the long-press gesture target at pointerdown (the
+release synthesis covers the first press); Firefox paints
+selections only for the active document (the focus invariant);
+WebKit paints no box-shadow on native selects (the active-facet
+highlight's accent border doubles as the ring), churns the
+fixture's section iframe during CSP-refusal init (a generously
+timed frames poll rides it), and a click dispatched into a
+content-visibility-skipped grid region lands on a neighboring
+card after the render reflow (`settleClick` scrolls and settles
+first — a real user's scroll does the same). Headless limits,
+with their invariant proxies: the CDP touch pipeline anchors
+but never expands a word selection (the synthesis assertions
+stand in for the native paint), and real-device compositor
+claims are only drivable through CDP (the touch drag
+assertions stand in for real fingers).
 
 **Why the engine matrix is shaped like it is.** Chromium is
 driven via CDP, which exposes device-emulation primitives
 (hasTouch/isMobile context options, synthesized touch
 streams); Firefox is driven via WebDriver BiDi, deliberately
 scoped to the web platform — no device-model overrides, hence
-no touch emulation; WebKit's protocol could but is not a
-project (and desktop WebKit ≠ iOS Safari). Even where emulation
-works, synthetic ≠ real: compositors may claim synthetic
-touches (the Chromium pan bug) and headless pipelines may
-anchor-but-not-expand gestures (the long-press). The strategy
-that follows: each engine verifies what it genuinely can;
-invariant proxies assert the internal machinery (zone state
-transitions, focus invariants, synthesis inputs) whose
-real-device behavior remains the human pass — the final gate.
+no touch emulation; WebKit is a standing project as the
+closest CI approximation of Safari's engine family (the user
+reads on iPad) — its protocol exposes touch emulation
+(`hasTouch` works; `isMobile` does not), and desktop WebKit ≈
+Safari's engine, not iOS Safari's device behaviors, so the
+mobile suite stays Chromium's and the human pass remains the
+final gate. Even where emulation works, synthetic ≠ real:
+compositors may claim synthetic touches (the Chromium pan bug)
+and headless pipelines may anchor-but-not-expand gestures (the
+long-press). The strategy that follows: each engine verifies
+what it genuinely can; invariant proxies assert the internal
+machinery (zone state transitions, focus invariants,
+synthesis inputs) whose real-device behavior remains the human
+pass — the final gate.
 
 ## Reading progress lives in localStorage only
 

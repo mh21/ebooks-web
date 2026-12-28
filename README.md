@@ -115,25 +115,29 @@ constructor bodies, not class fields.
 ### The smoke suite
 
 `make smoke` runs the Playwright suite (`@playwright/test` is a
-dev-only dependency) as **two standing engine projects** —
-Chromium and Firefox, sequentially against one server
+dev-only dependency) as **three standing engine projects** —
+Chromium, Firefox, and WebKit, sequentially against one server
 (`workers: 1`). The Firefox project exists for exactly the class
 of bugs Chromium cannot show: the phantom scroll that became the
-modal lock, and the first-press long-press of U31. `npx playwright
-install chromium firefox` covers both (CI installs all channels
-and the `~/.cache/ms-playwright` cache covers both engines). The
-engine matrix, scoped so each engine verifies what it genuinely
-can:
+modal lock, and the first-press long-press of U31. The WebKit
+project exists as the closest CI approximation of Safari's
+engine family (the user reads on iPad): desktop WebKit ≈
+Safari's engine, not iOS Safari's device behaviors — the human
+pass stays final. `npx playwright install chromium firefox
+webkit` covers all three (CI installs all channels and the
+`~/.cache/ms-playwright` cache covers them). The engine matrix,
+scoped so each engine verifies what it genuinely can:
 
-| Spec                                                                                           | Chromium | Firefox | Notes                                                                                                                |
-| ---------------------------------------------------------------------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| catalog, reader, url, facets-nav, theme, author-separator, drawer-formats, pdf, longpress, csp | ✓        | ✓       | engine-neutral interactions; the long-press drives Chromium's CDP touch pipeline and a held pointer press on Firefox |
-| mobile                                                                                         | ✓        | —       | `isMobile` emulation and touchscreen taps are Chromium-only (`testIgnore`)                                           |
-| example-audit                                                                                  | ✓        | —       | the per-book render sweep stays the Chromium project's job (`testIgnore`)                                            |
+| Spec                                                                                | Chromium | Firefox | WebKit | Notes                                                                                                                     |
+| ----------------------------------------------------------------------------------- | -------- | ------- | ------ | ------------------------------------------------------------------------------------------------------------------------- |
+| catalog, reader, url, facets-nav, theme, author-separator, drawer-formats, pdf, csp | ✓        | ✓       | ✓      | engine-neutral interactions; the long-press drives Chromium's CDP touch pipeline and a held pointer press on Firefox      |
+| mobile                                                                              | ✓        | —       | —      | `isMobile` emulation and touchscreen taps are Chromium-only (`testIgnore`; WebKit supports `hasTouch` but not `isMobile`) |
+| example-audit                                                                       | ✓        | —       | —      | the per-book render sweep stays the Chromium project's job (`testIgnore`)                                                 |
+| longpress                                                                           | ✓        | ✓       | —      | Chromium-CDP / Firefox-pointer gesture synthesis; WebKit skips until its selection semantics get the same treatment       |
 
 One reader test (the CDP-throttled download abort) is
 Chromium-only inside an otherwise cross-engine spec. The
-epub-test fixture is escaped for both engines (see
+epub-test fixture is escaped for all engines (see
 `smoke/fixtures/README.md`). Why the matrix is shaped this way
 lives in DESIGN.md's engine notes.
 
@@ -142,7 +146,13 @@ Chromium's CDP touch pipeline anchors a long-press but never
 expands the word selection (the release-synthesis covers it — the
 test asserts the selected word on both engines); Firefox commits
 the gesture target at pointerdown (the same synthesis covers the
-first press).
+first press); WebKit paints no box-shadow on native selects (the
+active-facet highlight carries an accent border that doubles as
+the ring there) and churns the fixture's section iframe during
+CSP-refusal init (the frames poll is generously timed), and
+clicks into content-visibility-skipped grid regions must
+settle-scroll first (`settleClick` — a raw click lands on a
+neighboring card after the reflow).
 
 The suite serves the library **read-only** with
 `python3 -m http.server` — nothing is ever written into the
