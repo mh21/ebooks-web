@@ -4978,12 +4978,6 @@ class CatalogApp extends LitElement {
         <span class="count">
           ${countFormat.format(list.length)}
           ${list.length === 1 ? "book" : "books"}
-          ${
-            activeFilters
-              ? html` · ${activeFilters}
-                ${activeFilters === 1 ? "filter" : "filters"}`
-              : nothing
-          }
         </span>
         ${
           activeFilters
@@ -5117,6 +5111,7 @@ class CatalogApp extends LitElement {
       <select
         class="facet"
         data-facet=${facet}
+        ?data-active=${Boolean(current)}
         aria-label="Filter by ${label}"
         @change=${(/** @type {Event} */ e) => this.#setFilter(facet, e)}
       >
@@ -5253,6 +5248,14 @@ class CatalogApp extends LitElement {
       color: var(--fg);
       font: inherit;
       max-inline-size: 30vw;
+    }
+    /* An active filter reads as a pressed toggle — the wave-25
+    treatment, breakpoint-independent: accent tint plus an inset
+    ring, in the bar's shared rule so both breakpoints carry it. */
+    select.facet[data-active] {
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
     }
     .count {
       margin-inline-start: auto;

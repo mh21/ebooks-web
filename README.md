@@ -211,8 +211,11 @@ Assertions, per the design board's testing tier 2:
 19. the facet bar renders active facets first, the clear ✕ exists
     in the DOM only while a facet is active and stays pinned to
     the visible end of an overflowing bar at both breakpoints,
-    and the wordmark collapses to an icon-only "Home" link on
-    mobile viewports (the full text stays on desktop);
+    active dropdowns carry the highlighted state (accent tint +
+    inset ring, both breakpoints), the count line carries only
+    the book count, and the wordmark collapses to an icon-only
+    "Home" link on mobile viewports (the full text stays on
+    desktop);
 20. tile tag pills: the size hint's replacement — each pill links
     its tag's shelf with the metadata-link semantics (fresh
     context, back returns), a bounded budget renders with a +N

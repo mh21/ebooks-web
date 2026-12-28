@@ -688,15 +688,18 @@ test("active facets lead the bar; the facet clear is conditional", async ({
     "Filter by Language",
   ];
 
-  // Unfiltered: rest order, and no clear control in the DOM at all.
+  // Unfiltered: rest order, no clear control in the DOM at all,
+  // and no highlighted dropdown.
   expect(await labels()).toEqual(restOrder);
   await expect(clear).toHaveCount(0);
+  await expect(page.locator("select.facet[data-active]")).toHaveCount(0);
 
   // Search alone never summons it — the search input's own ✕ owns
-  // the query.
+  // the query — and never highlights a dropdown either.
   await page.fill("input.search", records[0].authors[0]);
   await page.waitForTimeout(400);
   await expect(clear).toHaveCount(0);
+  await expect(page.locator("select.facet[data-active]")).toHaveCount(0);
   await page.fill("input.search", "");
   await page.waitForTimeout(400);
 
@@ -712,6 +715,30 @@ test("active facets lead the bar; the facet clear is conditional", async ({
   ]);
   await expect(clear).toBeVisible();
 
+  // The active dropdown carries the highlighted state — the
+  // wave-25 pressed treatment: accent tint plus an inset ring.
+  await expect(page.locator("select.facet[data-active]")).toHaveCount(1);
+  const activeSelect = facetSelect(page, "Format");
+  await expect(activeSelect).toHaveAttribute("data-active", "");
+  // Computed shadows normalize ("... 0px 0px 0px 1px inset") —
+  // assert the inset ring exists, not its spelling.
+  expect(
+    await activeSelect.evaluate((el) => getComputedStyle(el).boxShadow),
+  ).toContain("inset");
+  expect(
+    await activeSelect.evaluate((el) => getComputedStyle(el).color),
+  ).not.toBe(
+    await facetSelect(page, "Author").evaluate(
+      (el) => getComputedStyle(el).color,
+    ),
+  );
+
+  // The count line carries only the book count — the "N filters"
+  // text is gone.
+  const countText = (await page.locator(".count").innerText()).trim();
+  expect(countText).toMatch(/^[\d,\s]+ books?$/);
+  expect(countText).not.toContain("filter");
+
   // A second active facet joins it; actives keep their rest order.
   await facetSelect(page, "Language").selectOption(carrier.languages[0]);
   await page.waitForTimeout(300);
@@ -722,11 +749,14 @@ test("active facets lead the bar; the facet clear is conditional", async ({
     "Filter by Series",
     "Filter by Tag",
   ]);
+  await expect(page.locator("select.facet[data-active]")).toHaveCount(2);
 
-  // Clearing removes the control from the DOM again.
+  // Clearing removes the control from the DOM again and drops
+  // every highlight.
   await clear.click();
   await page.waitForTimeout(300);
   await expect(clear).toHaveCount(0);
+  await expect(page.locator("select.facet[data-active]")).toHaveCount(0);
   expect(await labels()).toEqual(restOrder);
   expect(url(page).search).toBe("");
 });
@@ -861,6 +891,9 @@ test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
     const overflows = await bar.evaluate(
       (el) => el.scrollWidth > el.clientWidth,
     );
+    // The highlight rides both breakpoints (U52): the active
+    // dropdown is marked and ringed at this width too.
+    await expect(page.locator("select.facet[data-active]")).toHaveCount(1);
     if (overflows) {
       await bar.evaluate((el) => {
         el.scrollLeft = 0;
