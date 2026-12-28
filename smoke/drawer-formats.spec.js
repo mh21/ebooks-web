@@ -102,6 +102,26 @@ test("identifier values are the alias links; types stay plain", async ({
       await expect(row.locator("span.value")).toHaveText(value);
     }
   }
+
+  // U51: labels keep natural width and never wrap — the value
+  // wraps (overflow-wrap: anywhere), never the label. At the
+  // narrowest breakpoint every type still renders on one line.
+  const types = drawer.locator(".identifier .type");
+  const count = await types.count();
+  expect(count).toBe(Object.keys(linkedIdentifierBook.identifiers).length);
+  for (let i = 0; i < count; i++) {
+    await expect(types.nth(i)).toHaveCSS("white-space", "nowrap");
+    await expect(types.nth(i)).toHaveCSS("flex-grow", "0");
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(drawer).toBeVisible();
+  for (let i = 0; i < count; i++) {
+    const box = await types.nth(i).boundingBox();
+    const line = await types
+      .nth(i)
+      .evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) || 20);
+    expect(box?.height ?? 0).toBeLessThanOrEqual(line + 1.5);
+  }
 });
 
 test("unmapped identifier types render fully plain", async ({ page }) => {

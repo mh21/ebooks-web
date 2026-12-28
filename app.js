@@ -657,6 +657,10 @@ class BookDrawer extends LitElement {
     }
     .identifier .type {
       color: var(--muted);
+      /* Natural width, never wrapping: a long value must wrap
+      (below), not push the label into "mobi-" / "asin" pieces. */
+      flex: none;
+      white-space: nowrap;
     }
     .identifier .value {
       overflow-wrap: anywhere;
