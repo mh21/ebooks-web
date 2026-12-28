@@ -647,13 +647,22 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
     });
 
   // Zoom past fit: the 2x rung overflows both axes (three +
-  // steps from the fit-width mobile default). The mouse moves wake
-  // the auto-hiding chrome so the stepper clicks stay hittable
-  // across the test's own waits.
-  const wake = () => page.mouse.move(195, 400);
+  // steps from the fit-width mobile default). The stepper clicks
+  // keep the chrome visible the way a user does — a center-zone
+  // tap shows it when the auto-hide has hidden it (mousemove
+  // wake is deliberately inert on coarse pointers: touch
+  // synthesizes mousemove, so only taps show chrome).
+  const chromeOn = async () =>
+    (await readerState(page))?.chromeVisible ?? false;
+  const ensureChrome = async () => {
+    if (!(await chromeOn())) {
+      await page.touchscreen.tap(195, 400);
+      await expect.poll(chromeOn).toBe(true);
+    }
+  };
   const zoomStepper = async (label, times) => {
     for (let i = 0; i < times; i++) {
-      await wake();
+      await ensureChrome();
       await page
         .locator(`reader-dialog .mobile-controls [aria-label='${label}']`)
         .click();
@@ -671,6 +680,59 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   const panned = await scroll();
   expect(panned.left).toBeGreaterThan(10);
   expect(panned.top).toBeGreaterThan(10);
+
+  // A REAL touch drag (the CDP pipeline — the only driveable
+  // reproduction of Chromium's compositor claim, which cancels
+  // pointer events mid-gesture without touch-action: none) pans
+  // both axes too. Firefox has no CDP; its pointer delivery needs
+  // no defense. The scroll is centered first: the preceding
+  // mouse-drag's fling can already sit at an axis clamp (the real
+  // corpus's PDF reaches the vertical max inside the settle
+  // window), and a clamped axis cannot move further.
+  if (test.info().project.name !== "firefox") {
+    const centerScroll = () =>
+      page.evaluate(() => {
+        const r = document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("foliate-view")?.renderer;
+        if (!r) return;
+        r.scrollLeft = (r.scrollWidth - r.clientWidth) / 2;
+        r.scrollTop = (r.scrollHeight - r.clientHeight) / 2;
+      });
+    const touchDrag = async (x0, y0, dx, dy) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: x0, y: y0 }],
+      });
+      for (let step = 1; step <= 8; step++) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: x0 + dx * step, y: y0 + dy * step }],
+        });
+        await page.waitForTimeout(30);
+      }
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await page.waitForTimeout(600);
+    };
+    await centerScroll();
+    const beforeTouch = await scroll();
+    await touchDrag(300, 500, -15, -10);
+    const touchPanned = await scroll();
+    expect(touchPanned.left).toBeGreaterThan(beforeTouch.left);
+    expect(touchPanned.top).toBeGreaterThan(beforeTouch.top);
+    // Back to the start edge: the pan's native clamps allow the
+    // LEFT border to stay reachable (the opposite drag direction).
+    await centerScroll();
+    const backBefore = await scroll();
+    await touchDrag(100, 500, 15, 10);
+    const backAfter = await scroll();
+    expect(backAfter.left).toBeLessThan(backBefore.left);
+  }
 
   // Clamped: dragging far past the edge stops at the content bound,
   // and a second far drag cannot exceed it.

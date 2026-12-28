@@ -190,13 +190,15 @@ rung is the sole zoom-level display.
 
 A touch drag pans a zoomed page through the renderer's NATIVE
 scroll: `justify-content: safe center` on the fxl host (inline
-style beats its `:host` rule) and `place-items: safe center` on
-the fallback's canvas wrap un-do the flex/grid centering trap
-that makes start-edge overflow unreachable, and host-level
-pointer handlers (reading `composedPath()` — host listeners see
-shadow-internal events retargeted to the host) translate drags
-into native scrollBy with a decaying fling for momentum; the
-browser's native clamps bound it at the content edges. Below an
+style beats its `:host` rule), `place-items: safe center` on
+the fallback's canvas wrap, and `align-items: safe center` on
+the continuous column's scroll wrap un-do the flex/grid
+centering trap that makes start-edge overflow unreachable, and
+host-level pointer handlers (reading `composedPath()` — host
+listeners see shadow-internal events retargeted to the host)
+translate drags into native scrollBy with a decaying fling for
+momentum; the browser's native clamps bound it at the content
+edges. Below an
 8 px movement threshold the gesture is a tap and the zone's
 click runs unchanged; a drag's trailing click is swallowed.
 Continuous mode keeps native scrolling — zones hidden, a tap on
@@ -208,15 +210,23 @@ press held past 400 ms flips the zone to `pointer-events: none`
 while pointer capture keeps the dialog's own event flow, so the
 browser's ~500 ms long-press gesture re-hit-tests the press
 point against the content and selects the pressed word
-natively (nothing synthesized; the zones carry no `touch-action`
-override since the modal scroll lock already leaves native pans
-nothing to scroll). The release restores the zone and swallows
-the trailing click — a selection press never pages or toggles
-chrome. Engines whose gesture target commits at pointerdown
-(Firefox never re-hit-tests; headless Chromium anchors but never
-expands) get the release-time fallback: the frame at the press
-point resolves a caret position
-(`caretPositionFromPoint`, falling back to Chromium's
+natively where it runs. The zones carry `touch-action: none`:
+Chromium's compositor otherwise claims a touch drag the moment
+the finger moves (one pointermove, then pointercancel, and with
+nothing scrollable above the zone the pan dies — measured via
+the CDP touch pipeline; the mouse-driven tests masked it), and
+the suppressed native long-press selection is covered by the
+release-time fallback that runs on every engine anyway. The
+release restores the zone and swallows the trailing click — a
+selection press never pages or toggles chrome. Engines whose
+gesture target commits at pointerdown (Firefox never
+re-hit-tests; headless Chromium anchors but never expands) get
+the release-time fallback: the frame at the press point is
+focused (Firefox paints touch selections only for the active
+document — without the focus the first press's synthesis is
+set in the DOM but invisible, and a deferred re-focus survives
+the touch stream's default focus resolution), a caret position
+resolves (`caretPositionFromPoint`, falling back to Chromium's
 `caretRangeFromPoint`), the word boundaries expand around it,
 and the frame's selection is set — engines whose native
 selection already ran (a non-empty selection at release) keep
@@ -226,7 +236,8 @@ as native. The smoke suite runs Chromium and Firefox as
 standing projects; the long-press spec drives Chromium's CDP
 touch pipeline and a held pointer press on Firefox (the gesture
 handlers are pointer-type agnostic) and asserts the selected
-word on both.
+word, the first-press focus invariant, and a second press after
+a pause on both.
 
 ## Reading progress lives in localStorage only
 

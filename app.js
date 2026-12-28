@@ -1333,7 +1333,10 @@ class PdfFallback extends LitElement {
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      align-items: center;
+      /* safe center: a zoomed slot wider than the wrap must keep
+      its start edge scrollable — plain center leaves the left
+      border unreachable by construction (the flexbox trap). */
+      align-items: safe center;
       gap: 1rem;
       padding: 1rem;
     }
@@ -3476,11 +3479,15 @@ class ReaderDialog extends LitElement {
     }
     .tapzone[data-active] {
       pointer-events: auto;
-      /* No touch-action override: the modal scroll lock leaves the
-      browser's touch pan nothing to scroll, and the long-press
-      selection gesture must stay native here — the hold logic in
-      the reader drops the zone out of hit-testing when a press
-      stills past 400 ms so the gesture finds the content below. */
+      /* Chromium's compositor claims a touch drag for its native pan
+      the moment the finger moves — one pointermove, then
+      pointercancel, and with nothing scrollable above the zone the
+      pan dies (measured). touch-action: none keeps the whole
+      pointer stream with the reader's drag-to-pan handlers;
+      Firefox delivers the stream either way. Long-press selection
+      survives: the release synthesis (plus focus) covers what the
+      suppressed native gesture would have selected. */
+      touch-action: none;
     }
     .toolbar {
       position: absolute;

@@ -457,6 +457,45 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   expect(zoomed.slotWidth).toBeGreaterThan(100);
   expect(zoomed.slotWidth).not.toBe(fitWidthSlot);
   await expect.poll(async () => (await probe()).painted).toBeGreaterThan(0);
+
+  // U35: zoomed past fit-width, the WHOLE horizontal range is
+  // reachable — the wrap's safe-center column keeps the start edge
+  // scrollable (plain center leaves the left border unreachable by
+  // construction). Wheel-scroll both directions through the
+  // browser's native pipeline and assert the exact clamps.
+  const wrapProbe = () =>
+    page.evaluate(() => {
+      const el = document
+        .querySelector("catalog-app")
+        ?.shadowRoot?.querySelector("reader-dialog")
+        ?.shadowRoot?.querySelector("pdf-fallback");
+      const wrap = el?.shadowRoot?.querySelector(".scroll-wrap");
+      const slot = el?.shadowRoot?.querySelector(".page-slot");
+      if (!wrap) return null;
+      const wr = wrap.getBoundingClientRect();
+      const sr = slot?.getBoundingClientRect();
+      return {
+        left: wrap.scrollLeft,
+        max: wrap.scrollWidth - wrap.clientWidth,
+        slotLeft: sr ? sr.left - wr.left : null,
+      };
+    });
+  await page.mouse.move(640, 300);
+  await page.mouse.wheel(-100000, 0);
+  await page.waitForTimeout(300);
+  const atStart = await wrapProbe();
+  expect(atStart.max).toBeGreaterThan(0);
+  expect(atStart.left).toBe(0);
+  // At the start edge the slot's left edge is inside the wrap —
+  // no unreachable negative offset.
+  expect(atStart.slotLeft).toBeGreaterThanOrEqual(-1);
+  await page.mouse.wheel(100000, 0);
+  await page.waitForTimeout(300);
+  const atMax = await wrapProbe();
+  expect(atMax.left).toBe(atMax.max);
+  await page.mouse.wheel(-100000, 0);
+  await page.waitForTimeout(300);
+  expect((await wrapProbe()).left).toBe(0);
 });
 
 test("the reader locks the page scroll; fit rungs leave no scroll delta", async ({
