@@ -115,13 +115,36 @@ constructor bodies, not class fields.
 ### The smoke suite
 
 `make smoke` runs the Playwright suite (`@playwright/test` is a
-dev-only dependency). The suite serves the library **read-only** with
-`python3 -m http.server` — nothing is ever written into the library,
-and the real `metadata.db` and book files are the fixture, never
-copied into the repo. The three app files are served from the working
-tree via route interception at the library origin, so every run tests
-exactly the checked-out code. The library path comes from
-`EBOOKS_LIBRARY` (see below).
+dev-only dependency) as **two standing engine projects** —
+Chromium and Firefox, sequentially against one server
+(`workers: 1`). The Firefox project exists for exactly the class
+of bugs Chromium cannot show: the phantom scroll that became the
+modal lock, and the first-press long-press of U31. `npx playwright
+install chromium firefox` covers both (CI installs all channels
+and the `~/.cache/ms-playwright` cache covers both engines). The
+engine matrix, scoped so each engine verifies what it genuinely
+can:
+
+| Spec                                                                      | Chromium | Firefox | Notes                                                                                                                |
+| ------------------------------------------------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
+| catalog, reader, url, facets-nav, theme, author-separator, pdf, longpress | ✓        | ✓       | engine-neutral interactions; the long-press drives Chromium's CDP touch pipeline and a held pointer press on Firefox |
+| mobile                                                                    | ✓        | —       | `isMobile` emulation and touchscreen taps are Chromium-only (`testIgnore`)                                           |
+| example-audit                                                             | ✓        | —       | the per-book render sweep stays the Chromium project's job (`testIgnore`)                                            |
+
+Known engine gaps the assertions account for: headless
+Chromium's CDP touch pipeline anchors a long-press but never
+expands the word selection (the release-synthesis covers it — the
+test asserts the selected word on both engines); Firefox commits
+the gesture target at pointerdown (the same synthesis covers the
+first press).
+
+The suite serves the library **read-only** with
+`python3 -m http.server` — nothing is ever written into the
+library, and the real `metadata.db` and book files are the
+fixture, never copied into the repo. The three app files are
+served from the working tree via route interception at the
+library origin, so every run tests exactly the checked-out code.
+The library path comes from `EBOOKS_LIBRARY` (see below).
 
 Assertions, per the design board's testing tier 2:
 

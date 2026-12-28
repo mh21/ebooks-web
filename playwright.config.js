@@ -24,4 +24,20 @@ export default defineConfig({
     stdout: "ignore",
     stderr: "ignore",
   },
+  // Two standing engines. The Firefox project exists for exactly the
+  // class of bugs Chromium cannot show (the phantom scroll that
+  // became the modal lock; the first-press long-press of U31).
+  // workers: 1 runs the projects sequentially against one server.
+  // testIgnore scopes what Firefox cannot genuinely drive: the
+  // mobile suite (isMobile emulation and touchscreen taps are
+  // Chromium-only) and the per-book example audit (the Chromium
+  // sweep). Everything else runs on both engines.
+  projects: [
+    { name: "chromium", use: { browserName: "chromium" } },
+    {
+      name: "firefox",
+      use: { browserName: "firefox" },
+      testIgnore: ["**/mobile.spec.js", "**/example-audit.spec.js"],
+    },
+  ],
 });

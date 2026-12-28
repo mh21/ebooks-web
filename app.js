@@ -433,17 +433,18 @@ class BookDrawer extends LitElement {
                 ${Object.entries(record.identifiers).map(([type, value]) => {
                   const link = IDENTIFIER_LINKS[type];
                   return html`<div class="identifier">
+                    <span class="type">${type}</span>
                     ${
                       link
                         ? html`<a
+                            class="value"
                             href=${link(value)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            >${type}</a
+                            >${value}<span aria-hidden="true"> ↗</span></a
                           >`
-                        : html`<span>${type}</span>`
+                        : html`<span class="value">${value}</span>`
                     }
-                    <span class="value">${value}</span>
                   </div>`;
                 })}
               </div>`
@@ -451,8 +452,8 @@ class BookDrawer extends LitElement {
         }
         <div class="formats">
           ${record.formats.map(
-            (entry) =>
-              html`${
+            (entry) => html`<div class="format-row">
+              ${
                 entry.renderable
                   ? html`<button
                       class="primary"
@@ -461,15 +462,17 @@ class BookDrawer extends LitElement {
                       Read
                       ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}
                     </button>`
-                  : html`<a
-                      class="secondary"
-                      href=${bookUrl(record, entry)}
-                      download
-                    >
-                      Download
-                      ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}
-                    </a>`
-              }`,
+                  : nothing
+              }
+              <a
+                class="download"
+                href=${bookUrl(record, entry)}
+                download
+                aria-label="Download ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}"
+                title="Download ${entry.format}"
+                >⬇</a
+              >
+            </div>`,
           )}
         </div>
       </aside>
@@ -642,8 +645,10 @@ class BookDrawer extends LitElement {
       display: flex;
       gap: 0.5rem;
     }
-    .identifier .value {
+    .identifier .type {
       color: var(--muted);
+    }
+    .identifier .value {
       overflow-wrap: anywhere;
     }
     a {
@@ -654,6 +659,35 @@ class BookDrawer extends LitElement {
       flex-direction: column;
       gap: 0.6rem;
       margin-top: 1.25rem;
+    }
+    .format-row {
+      display: flex;
+      align-items: stretch;
+      gap: 0.6rem;
+    }
+    .format-row .primary {
+      flex: 1;
+    }
+    /* The icon-only download anchor: same row as the Read button,
+    right-aligned; a download-only row renders it alone (the
+    aria-label carries the format and size). 48px matches the
+    primary's target. */
+    .format-row .download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: 48px;
+      min-inline-size: 48px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      text-decoration: none;
+      color: var(--fg);
+      margin-inline-start: auto;
+    }
+    .format-row .download:hover,
+    .format-row .download:focus-visible {
+      border-color: var(--accent);
+      color: var(--accent);
     }
     .primary,
     .secondary {
@@ -2339,6 +2373,12 @@ class ReaderDialog extends LitElement {
       if (!g || g.moved) return;
       g.holdFired = true;
       /** @type {HTMLElement} */ (zone).style.pointerEvents = "none";
+      // Clear any selection the content carries BEFORE the engine's
+      // ~500 ms native long-press can fire: a stale selection (a
+      // previous press's word) must not read as "native already
+      // selected" at release, and native has not fired yet at this
+      // point on any engine.
+      this.#clearFrameSelection(g);
     }, 400);
     if (!this.fixed) return;
     const surface = this.#panSurface();
@@ -2384,6 +2424,7 @@ class ReaderDialog extends LitElement {
     if (g.holdFired) {
       /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
       this.#swallowClick = true;
+      this.#selectPressedWord(g);
       return;
     }
     if (!g.moved || !g.surface) return;
@@ -2417,6 +2458,113 @@ class ReaderDialog extends LitElement {
     event.stopPropagation();
     event.preventDefault();
   };
+
+  /**
+   * The content iframe under a page point, if any: the visible
+   * sections' docs are checked for a frame rect containing the
+   * point (the fallback renders canvases — no docs, no synthesis).
+   * @param {{x: number, y: number}} press
+   * @returns {{doc: Document, selection: Selection | null} | null}
+   */
+  #frameAt(press) {
+    for (const { doc } of this.#view?.renderer?.getContents?.() ?? []) {
+      const frame = doc?.defaultView?.frameElement;
+      if (!(frame instanceof HTMLElement) || !doc.body) continue;
+      const rect = frame.getBoundingClientRect();
+      if (
+        press.x < rect.left ||
+        press.x > rect.right ||
+        press.y < rect.top ||
+        press.y > rect.bottom
+      )
+        continue;
+      return { doc, selection: doc.defaultView?.getSelection() ?? null };
+    }
+    return null;
+  }
+
+  /**
+   * Drop whatever selection the content frame under the press
+   * carries (see the hold timer: runs before any native long-press).
+   * @param {{x: number, y: number}} press
+   */
+  #clearFrameSelection(press) {
+    this.#frameAt(press)?.selection?.removeAllRanges();
+  }
+
+  /**
+   * A still press released after the hold: where the engine's
+   * native long-press did not select — Firefox commits the gesture
+   * target at pointerdown and never re-hit-tests into the content;
+   * headless Chromium anchors but never expands the word —
+   * synthesize the word selection at the press point. Engines whose
+   * native selection ran keep theirs: a non-empty selection at
+   * release means native won and this does nothing.
+   * @param {{x: number, y: number}} press
+   */
+  #selectPressedWord(press) {
+    const found = this.#frameAt(press);
+    if (!found) return;
+    const { doc, selection } = found;
+    if (selection && selection.toString().length > 0) return;
+    const frame = /** @type {HTMLElement} */ (doc.defaultView?.frameElement);
+    const rect = frame.getBoundingClientRect();
+    // Map through any CSS scale on the frame (the fxl transform);
+    // unscaled frames divide by one.
+    const scaleX = rect.width / (doc.defaultView?.innerWidth || rect.width);
+    const scaleY = rect.height / (doc.defaultView?.innerHeight || rect.height);
+    const localX = (press.x - rect.left) / (scaleX || 1);
+    const localY = (press.y - rect.top) / (scaleY || 1);
+    const caret = this.#caretAt(doc, localX, localY);
+    if (!caret || caret.node.nodeType !== Node.TEXT_NODE) return;
+    const text = /** @type {Text} */ (caret.node).textContent ?? "";
+    const word = this.#wordAround(text, caret.offset);
+    if (!word || !selection) return;
+    const range = doc.createRange();
+    range.setStart(caret.node, word.start);
+    range.setEnd(caret.node, word.end);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  /**
+   * The caret position at a frame-local point: the standard
+   * caretPositionFromPoint first, Chromium's legacy
+   * caretRangeFromPoint as the fallback shape.
+   * @param {Document} doc
+   * @param {number} x
+   * @param {number} y
+   * @returns {{node: Node, offset: number} | null}
+   */
+  #caretAt(doc, x, y) {
+    if (typeof doc.caretPositionFromPoint === "function") {
+      const pos = doc.caretPositionFromPoint(x, y);
+      return pos ? { node: pos.offsetNode, offset: pos.offset } : null;
+    }
+    if (typeof doc.caretRangeFromPoint === "function") {
+      const range = doc.caretRangeFromPoint(x, y);
+      return range
+        ? { node: range.startContainer, offset: range.startOffset }
+        : null;
+    }
+    return null;
+  }
+
+  /**
+   * The pressed word's bounds around a caret offset: letters and
+   * digits, matching the native word-selection feel — never more.
+   * @param {string} text
+   * @param {number} offset
+   * @returns {{start: number, end: number} | null}
+   */
+  #wordAround(text, offset) {
+    const isWord = (/** @type {string} */ ch) => /[\p{L}\p{N}]/u.test(ch);
+    let start = offset;
+    let end = offset;
+    while (start > 0 && isWord(text[start - 1])) start -= 1;
+    while (end < text.length && isWord(text[end])) end += 1;
+    return start < end ? { start, end } : null;
+  }
 
   #cycleFlow() {
     this.flow = this.flow === "paginated" ? "scrolled" : "paginated";

@@ -212,7 +212,21 @@ natively (nothing synthesized; the zones carry no `touch-action`
 override since the modal scroll lock already leaves native pans
 nothing to scroll). The release restores the zone and swallows
 the trailing click — a selection press never pages or toggles
-chrome.
+chrome. Engines whose gesture target commits at pointerdown
+(Firefox never re-hit-tests; headless Chromium anchors but never
+expands) get the release-time fallback: the frame at the press
+point resolves a caret position
+(`caretPositionFromPoint`, falling back to Chromium's
+`caretRangeFromPoint`), the word boundaries expand around it,
+and the frame's selection is set — engines whose native
+selection already ran (a non-empty selection at release) keep
+theirs untouched. The flip clears any stale content selection
+before native can fire, so a previous press's word never reads
+as native. The smoke suite runs Chromium and Firefox as
+standing projects; the long-press spec drives Chromium's CDP
+touch pipeline and a held pointer press on Firefox (the gesture
+handlers are pointer-type agnostic) and asserts the selected
+word on both.
 
 ## Reading progress lives in localStorage only
 

@@ -28,7 +28,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install chromium --with-deps
+      - run: npx playwright install --with-deps
       - name: Run the gates against the example library
         env:
           EBOOKS_LIBRARY: ${{ github.workspace }}/example

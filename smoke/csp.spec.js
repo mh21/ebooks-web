@@ -1,6 +1,12 @@
 // CSP smoke test: the scripted epub-test book's inline script must
 // not execute inside the reader's blob iframe (the inherited meta
-// CSP is the EPUB script jail).
+// CSP is the EPUB script jail). The fixture is Chromium-only: its
+// pathological inline-handler attributes wedge the pinned foliate's
+// section round-trip in Firefox (see reader.spec.js).
+test.skip(
+  ({ browserName }) => browserName === "firefox",
+  "the epub-test fixture is Chromium-only",
+);
 
 import {
   epubHost,

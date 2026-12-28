@@ -217,6 +217,10 @@ test("the reader's ℹ-sheet author link closes the reader and filters", async (
 }) => {
   // The ℹ button is the mobile top-bar control; desktop shows the
   // title bar instead.
+  test.skip(
+    test.info().project.name === "firefox",
+    "the epub-test fixture is Chromium-only (see reader.spec.js)",
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await routeFixture(page, epubHost);
   await page.goto("/");
