@@ -210,7 +210,12 @@ Assertions, per the design board's testing tier 2:
     in the DOM only while a facet is active and stays pinned to
     the visible end of an overflowing bar at both breakpoints,
     and the wordmark collapses to an icon-only "Home" link on
-    mobile viewports (the full text stays on desktop).
+    mobile viewports (the full text stays on desktop);
+20. tile tag pills: the size hint's replacement — each pill links
+    its tag's shelf with the metadata-link semantics (fresh
+    context, back returns), a bounded budget renders with a +N
+    indicator for the rest, zero-tag books show no row, and
+    sizes live in the drawer's format buttons only.
 
 The scripted target is `smoke/fixtures/epub-test.epub`, committed
 from the CC0-licensed [johnfactotum/epub-test] repo (provenance in

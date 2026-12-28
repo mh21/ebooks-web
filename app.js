@@ -4206,6 +4206,14 @@ const FACETS = [
 ];
 
 /**
+ * Tag pills shown on a tile before the +N indicator: enough to
+ * read the book's flavor at the card's smallest width without
+ * breaking its line rhythm — wider cards fit the budget on one
+ * line, narrow ones wrap to two. The drawer lists every tag.
+ */
+const TAG_TILE_BUDGET = 3;
+
+/**
  * The application shell: db load with error banner and retry, search,
  * facets, sort, cover grid, drawer, and the reader dialog.
  */
@@ -4701,7 +4709,32 @@ class CatalogApp extends LitElement {
                 </div>`
               : nothing
           }
-          ${record.size_hint ? html`<div class="size">${humanSize(record.size_hint)}</div>` : nothing}
+          ${
+            record.tags.length
+              ? html`<div class="tags">
+                  ${record.tags.slice(0, TAG_TILE_BUDGET).map(
+                    (tag) =>
+                      html`<a
+                        class="tag"
+                        href=${`?tag=${encodeURIComponent(tag)}`}
+                        @click=${(/** @type {Event} */ event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          this.#applyFacet("tag", tag);
+                        }}
+                        >${tag}</a
+                      >`,
+                  )}
+                  ${
+                    record.tags.length > TAG_TILE_BUDGET
+                      ? html`<span class="tag more"
+                          >+${record.tags.length - TAG_TILE_BUDGET}</span
+                        >`
+                      : nothing
+                  }
+                </div>`
+              : nothing
+          }
         </div>
       </div>
     `;
@@ -5417,13 +5450,48 @@ class CatalogApp extends LitElement {
       overflow: hidden;
     }
     .authors,
-    .series,
-    .size {
+    .series {
       color: var(--muted);
       font-size: 0.8rem;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    /* Tile tag pills: the drawer's chips compacted to the card
+    rhythm — a bounded budget plus the +N indicator, each pill
+    ellipsized at the card width so one long tag cannot blow up
+    the row. */
+    .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      margin-block-start: 0.2rem;
+    }
+    .tag {
+      max-inline-size: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      box-sizing: border-box;
+      padding: 1px 0.45rem;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.4;
+      text-decoration: none;
+    }
+    a.tag:hover,
+    a.tag:focus-visible {
+      color: var(--accent);
+      border-color: var(--accent);
+      outline-offset: 1px;
+    }
+    .tag.more {
+      border-style: none;
+      background: transparent;
+      padding-inline: 0.1rem;
     }
     .authors .facet-link,
     .series .facet-link {

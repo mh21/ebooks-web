@@ -731,6 +731,114 @@ test("active facets lead the bar; the facet clear is conditional", async ({
   expect(url(page).search).toBe("");
 });
 
+test("tile tag pills link the tag shelf; the size hint is gone", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+
+  // A tagged book carries pills instead of the size hint: real
+  // hrefs, wave-18 "go to" semantics, no drawer.
+  const tagged = records.find((record) => record.tags.length > 0);
+  test.skip(!tagged, "library has no tagged book");
+  await page.fill("input.search", tagged.title);
+  await page.waitForTimeout(400);
+  const tile = page.locator(".card").first();
+  const pills = tile.locator("a.tag");
+  const shown = await pills.count();
+  // The full tag set fits the budget (app.js TAG_TILE_BUDGET);
+  // the synthetic-record test below covers the clamped side.
+  expect(shown).toBe(tagged.tags.length);
+  for (let i = 0; i < shown; i++) {
+    await expect(pills.nth(i)).toHaveAttribute(
+      "href",
+      `?tag=${encodeURIComponent(tagged.tags[i])}`,
+    );
+  }
+  await expect(tile.locator(".size")).toHaveCount(0);
+  await expect(tile.locator(".tag.more")).toHaveCount(0);
+
+  // The pill click goes to the tag's own shelf — fresh context,
+  // back returns — and never opens the drawer.
+  await pills.first().click();
+  await page.waitForTimeout(300);
+  expect(url(page).searchParams.get("tag")).toBe(tagged.tags[0]);
+  await expect(page.locator(".drawer")).toHaveCount(0);
+  const shelf = records.filter((r) => r.tags.includes(tagged.tags[0]));
+  await expect(page.locator(".card")).toHaveCount(shelf.length);
+  await page.goBack();
+  await gridReady(page);
+
+  // Zero-tag books show no row at all.
+  const untagged = records.find((record) => record.tags.length === 0);
+  test.skip(!untagged, "every book in this library is tagged");
+  await page.fill("input.search", untagged.title);
+  await page.waitForTimeout(400);
+  await expect(page.locator(".card").first().locator(".tags")).toHaveCount(0);
+
+  // Sizes live in the drawer only: the format buttons still carry
+  // the human size beside the format.
+  const sized = records.find((record) =>
+    record.formats.some((entry) => entry.renderable && entry.size),
+  );
+  const sizedEntry = /** @type {import("../query.js").FormatEntry} */ (
+    sized.formats.find((entry) => entry.renderable && entry.size)
+  );
+  await page.fill("input.search", sized.title);
+  await page.waitForTimeout(400);
+  await page.locator(".card").first().click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await expect(
+    page
+      .locator(".drawer .formats button")
+      .filter({ hasText: `Read ${sizedEntry.format}` })
+      .first(),
+  ).toHaveText(
+    // Unanchored: toHaveText with a RegExp matches the raw
+    // textContent, template newlines included.
+    new RegExp(`Read\\s+${sizedEntry.format}\\s+·\\s+[\\d.]+\\s+[KMGT]?B`),
+  );
+});
+
+test("the pill budget clamps to the card rhythm with a +N indicator", async ({
+  page,
+}) => {
+  // Neither library carries a book with more than two tags, so a
+  // synthetic record drives the clamp through the app's own state
+  // — the same render path, exercised where the data never goes.
+  await page.goto("/");
+  await gridReady(page);
+  await page.evaluate(() => {
+    const app = /** @type {Element & {records: object[]}} */ (
+      document.querySelector("catalog-app")
+    );
+    const donor = structuredClone(
+      app.records.find((record) => record.formats.length > 0),
+    );
+    donor.title = "Synthetic clamp probe";
+    donor.uuid = "synthetic-clamp-probe";
+    donor.tags = ["one", "two", "three", "four", "five"];
+    // The search key is computed at load; match the new title so
+    // the search below isolates the synthetic book.
+    donor.search_key = "synthetic clamp probe";
+    app.records = [donor, ...app.records];
+  });
+  await page.fill("input.search", "Synthetic clamp probe");
+  await page.waitForTimeout(400);
+  const tile = page.locator(".card").first();
+  const pills = tile.locator("a.tag");
+  // The budget (app.js TAG_TILE_BUDGET) bounds the row; the +N
+  // indicator accounts for the rest.
+  await expect(pills).toHaveCount(3);
+  for (const [i, tag] of ["one", "two", "three"].entries()) {
+    await expect(pills.nth(i)).toHaveAttribute(
+      "href",
+      `?tag=${encodeURIComponent(tag)}`,
+    );
+  }
+  await expect(tile.locator(".tag.more")).toHaveText("+2");
+});
+
 test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
   await page.goto("/");
   await gridReady(page);

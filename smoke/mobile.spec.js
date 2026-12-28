@@ -674,6 +674,24 @@ test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   };
   await zoomStepper("Zoom in", 3);
   await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(2);
+  // The zoom state flips before the canvas relayout lands; the
+  // drag needs the overflow actually present or it pans a
+  // not-yet-scrollable wrap (the condition-polling lesson).
+  const overflow = () =>
+    page.evaluate(() => {
+      const wrap =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
+      return {
+        dx: wrap ? wrap.scrollWidth - wrap.clientWidth : -1,
+        dy: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+      };
+    });
+  await expect.poll(async () => (await overflow()).dx).toBeGreaterThan(20);
+  await expect.poll(async () => (await overflow()).dy).toBeGreaterThan(20);
 
   // A drag from a zone pans both axes.
   await page.mouse.move(300, 500);
