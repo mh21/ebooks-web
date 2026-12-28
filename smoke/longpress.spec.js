@@ -181,6 +181,12 @@ test("long-press selects the pressed word; taps and drags keep their meanings", 
   expect(selected).toContain(target.word);
   expect(selected.length).toBeLessThanOrEqual(target.word.length);
 
+  // The frame is the active selection context — the invariant the
+  // fix relies on: Firefox paints touch selections only for the
+  // active document, and the first press must establish that state
+  // itself (no prior press to inherit it from).
+  expect(await frame.evaluate(() => document.hasFocus())).toBe(true);
+
   // The zone restored and the trailing click was swallowed: no
   // page turn, no chrome toggle.
   expect((await zoneStates()).every((z) => !z.includes(":none"))).toBe(true);
@@ -189,6 +195,32 @@ test("long-press selects the pressed word; taps and drags keep their meanings", 
     before?.location?.section?.current,
   );
   expect(after?.chromeVisible).toBe(before?.chromeVisible);
+
+  // A second press after a pause — not riding press one's state —
+  // selects again: the flip-time clear wipes the stale selection
+  // before the hold, and the synthesis re-establishes it focused.
+  await page.waitForTimeout(2000);
+  const cdp2 = isFirefox ? null : cdp;
+  if (isFirefox) {
+    await page.mouse.move(target.pageX, target.pageY);
+    await page.mouse.down();
+  } else {
+    await cdp2.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: target.pageX, y: target.pageY }],
+    });
+  }
+  await page.waitForTimeout(700);
+  if (isFirefox) await page.mouse.up();
+  else
+    await cdp2.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  await page.waitForTimeout(300);
+  const selectedAgain = await frame.evaluate(() => getSelection().toString());
+  expect(selectedAgain).toContain(target.word);
+  expect(selectedAgain.length).toBeLessThanOrEqual(target.word.length);
 
   // A short tap keeps its meaning: the center zone still toggles
   // the chrome.

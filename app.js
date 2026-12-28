@@ -1545,6 +1545,7 @@ class ReaderDialog extends LitElement {
     this.addEventListener("pointerup", this.#onPanEnd);
     this.addEventListener("pointercancel", this.#onPanEnd);
     this.addEventListener("click", this.#swallowPanClick, true);
+    this.addEventListener("contextmenu", this.#onZoneContextMenu);
     this.#narrowQuery.addEventListener("change", this.#onBreakpoint);
     this.#coarseQuery.addEventListener("change", this.#onBreakpoint);
   }
@@ -1560,6 +1561,7 @@ class ReaderDialog extends LitElement {
     this.removeEventListener("pointerup", this.#onPanEnd);
     this.removeEventListener("pointercancel", this.#onPanEnd);
     this.removeEventListener("click", this.#swallowPanClick, true);
+    this.removeEventListener("contextmenu", this.#onZoneContextMenu);
     this.#narrowQuery.removeEventListener("change", this.#onBreakpoint);
     this.#coarseQuery.removeEventListener("change", this.#onBreakpoint);
     // A dialog removed while open must not leave the page locked.
@@ -2461,6 +2463,20 @@ class ReaderDialog extends LitElement {
   };
 
   /**
+   * A real touch long-press also fires the context menu on the
+   * pressed (non-text) zone — the browser's byproduct of the same
+   * gesture that selects. Suppress it on coarse pointers so a hold
+   * shows the selection, not a menu; desktop right-click keeps its
+   * menu (fine pointers pass through).
+   */
+  #onZoneContextMenu = (/** @type {Event} */ event) => {
+    if (!this.coarse || this.state !== "open") return;
+    const first = event.composedPath()[0];
+    const zone = first instanceof Element ? first.closest(".tapzone") : null;
+    if (zone) event.preventDefault();
+  };
+
+  /**
    * The content iframe under a page point, if any: the visible
    * sections' docs are checked for a frame rect containing the
    * point (the fallback renders canvases — no docs, no synthesis).
@@ -2509,9 +2525,15 @@ class ReaderDialog extends LitElement {
     const { doc, selection } = found;
     if (selection && selection.toString().length > 0) return;
     const frame = /** @type {HTMLElement} */ (doc.defaultView?.frameElement);
+    // Focus the frame before selecting: Firefox paints the
+    // touch-selection UI only for the active selection's document,
+    // and no part of this gesture stack ever focuses the content
+    // (pointer capture keeps every event on the zone) — without
+    // this, the first press's synthesized selection is set in the
+    // DOM but invisible, and only the NEXT press (operating with
+    // the frame already the active selection context) shows one.
+    doc.defaultView?.focus?.();
     const rect = frame.getBoundingClientRect();
-    // Map through any CSS scale on the frame (the fxl transform);
-    // unscaled frames divide by one.
     const scaleX = rect.width / (doc.defaultView?.innerWidth || rect.width);
     const scaleY = rect.height / (doc.defaultView?.innerHeight || rect.height);
     const localX = (press.x - rect.left) / (scaleX || 1);
@@ -2526,6 +2548,11 @@ class ReaderDialog extends LitElement {
     range.setEnd(caret.node, word.end);
     selection.removeAllRanges();
     selection.addRange(range);
+    // The touch stream's default focus resolution lands after this
+    // handler (touchend focuses the pressed target, blurring the
+    // frame the synchronous call had focused); re-establish the
+    // frame as the active selection context once it settles.
+    setTimeout(() => doc.defaultView?.focus?.(), 0);
   }
 
   /**
