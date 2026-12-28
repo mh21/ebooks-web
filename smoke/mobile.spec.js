@@ -164,11 +164,10 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
     await desktopControls.evaluate((el) => getComputedStyle(el).display),
   ).toBe("none");
 
-  // Every sheet item auto-closes; Flow toggles and the measure
-  // stays sane in both flows.
+  // Every sheet item auto-closes; the arrangement's Continuous
+  // segment switches flows and the measure stays sane in both.
   await page
-    .locator("reader-dialog .sheet.open .control")
-    .filter({ hasText: "Flow" })
+    .locator("reader-dialog .sheet.open .segmented [aria-label='Continuous']")
     .click();
   await page.waitForTimeout(1200);
   const scrolledWidth = await readerTextWidth(page);
@@ -465,7 +464,7 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
     .toBe(true);
 });
 
-test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", async ({
+test("mobile PDF: the ⋮ sheet's arrangement pair, TOC, and search in continuous mode", async ({
   page,
 }) => {
   await page.goto("/");
@@ -473,8 +472,9 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   await waitForReaderOpen(page);
   await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
 
-  // The sheet shows TOC, search, and the Continuous-scroll switch;
-  // the reflowable-only entries stay hidden.
+  // The sheet shows TOC, search, and the arrangement pair
+  // (Pages | Continuous — Spread stays a desktop offering); the
+  // reflowable-only entries stay hidden.
   const openSheet = async () => {
     await page.locator("reader-dialog .more-toggle").click();
     await expect(page.locator("reader-dialog .sheet.open")).toBeVisible();
@@ -483,16 +483,22 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   const sheet = await openSheet();
   await expect(sheet.locator(".control", { hasText: "TOC" })).toHaveCount(1);
   await expect(sheet.locator(".control", { hasText: "Search" })).toHaveCount(1);
-  await expect(sheet.locator(".switch")).toHaveAttribute(
-    "aria-checked",
+  const pair = sheet.locator(".segmented");
+  await expect(pair.locator("[aria-label='Pages']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(pair.locator("[aria-label='Continuous']")).toHaveAttribute(
+    "aria-pressed",
     "false",
   );
-  await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(0);
+  await expect(pair.locator("[aria-label='Spread']")).toHaveCount(0);
   await expect(sheet.locator(".control", { hasText: "Cols:" })).toHaveCount(0);
 
-  // Flip the switch: the mode changes and the sheet auto-closes like
-  // every sheet action; the zones are gone (native scrolling).
-  await sheet.locator(".switch").click();
+  // Flip to Continuous: the mode changes and the sheet auto-closes
+  // like every sheet action; the zones are gone (native
+  // scrolling).
+  await pair.locator("[aria-label='Continuous']").click();
   await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
@@ -503,9 +509,14 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
   // Reopened, the sheet reflects the mode — and TOC and search are
   // still there (the entries no longer vanish in continuous mode).
   const sheet2 = await openSheet();
-  await expect(sheet2.locator(".switch")).toHaveAttribute(
-    "aria-checked",
+  const pair2 = sheet2.locator(".segmented");
+  await expect(pair2.locator("[aria-label='Continuous']")).toHaveAttribute(
+    "aria-pressed",
     "true",
+  );
+  await expect(pair2.locator("[aria-label='Pages']")).toHaveAttribute(
+    "aria-pressed",
+    "false",
   );
   await expect(sheet2.locator(".control", { hasText: "TOC" })).toHaveCount(1);
   await expect(sheet2.locator(".control", { hasText: "Search" })).toHaveCount(
@@ -593,12 +604,12 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
     .poll(async () => (await readerState(page))?.chromeVisible)
     .toBe(chromeBefore);
 
-  // Back to paginated: the switch flips off (single pages on the one
-  // pager), the zones return and page again. The continuous walk
-  // ended at the book's last page — scrub home first so the tap has
-  // somewhere to go.
+  // Back to paginated: the Pages segment flips back (single pages
+  // on the one pager), the zones return and page again. The
+  // continuous walk ended at the book's last page — scrub home
+  // first so the tap has somewhere to go.
   const sheet4 = await openSheet();
-  await sheet4.locator(".switch").click();
+  await sheet4.locator(".segmented [aria-label='Pages']").click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
     .toBe("single");
@@ -613,7 +624,7 @@ test("mobile PDF: the ⋮ sheet's switch, TOC, and search in continuous mode", a
     .toBeGreaterThan(0);
 });
 
-test("the reflowable sheet carries TOC and search but no layout switch", async ({
+test("the reflowable sheet carries TOC, search, and the arrangement pair", async ({
   page,
 }) => {
   await routeFixture(page, epubHost);
@@ -624,10 +635,17 @@ test("the reflowable sheet carries TOC and search but no layout switch", async (
   await page.locator("reader-dialog .more-toggle").click();
   const sheet = page.locator("reader-dialog .sheet.open");
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator(".switch")).toHaveCount(0);
   await expect(sheet.locator(".control", { hasText: "TOC" })).toHaveCount(1);
   await expect(sheet.locator(".control", { hasText: "Search" })).toHaveCount(1);
-  await expect(sheet.locator(".control", { hasText: "Flow:" })).toHaveCount(1);
+  // The arrangement pair (Spread is fixed-only) with Pages
+  // pressed for a paginated open, plus the EPUB-only Cols.
+  const pair = sheet.locator(".segmented");
+  await expect(pair.locator("[aria-label='Pages']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(pair.locator("[aria-label='Spread']")).toHaveCount(0);
+  await expect(sheet.locator(".control", { hasText: "Cols:" })).toHaveCount(1);
 });
 
 test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({

@@ -182,9 +182,11 @@ Assertions, per the design board's testing tier 2:
     values are the alias links (types stay plain labels,
     unmapped types render fully plain) — the reader's ℹ sheet
     shares the component;
-16. fixed-layout chrome: the desktop Spread/Single/Scroll
-    control and the mobile Continuous-scroll switch toggle the
-    pager's arrangements; continuous mode scrolls through
+16. fixed-layout chrome: the arrangement segmented control
+    (Pages | Spread | Continuous on the desktop toolbar, Pages |
+    Continuous in the mobile ⋮ sheet — Spread stays a desktop
+    offering) toggles the pager's arrangements with the pressed
+    state marking the active one; continuous mode scrolls through
     lazily-painted pages with both scroll edges reachable; the
     zoom ladder (fit-page → fit-width → 1.25×–4×
     viewport-relative rungs) walks via ± steppers on both

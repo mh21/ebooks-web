@@ -85,9 +85,7 @@ test("a PDF opens on the pager with the page footer and a paint", async ({
     page.locator("reader-dialog .desktop-controls button", { hasText: "A−" }),
   ).toHaveCount(0);
   await expect(
-    page.locator(
-      'reader-dialog .desktop-controls [aria-label="Two-page spread"]',
-    ),
+    page.locator('reader-dialog .desktop-controls [aria-label="Spread"]'),
   ).toHaveCount(1);
 
   // Desktop default: fit-page. The ± steppers are the only zoom
@@ -287,10 +285,10 @@ test("single mode: one page at a time, fit-width fills the wrap; spread pairs pa
   page,
 }) => {
   const spreadBtn = page.locator(
-    'reader-dialog .desktop-controls [aria-label="Two-page spread"]',
+    'reader-dialog .desktop-controls [aria-label="Spread"]',
   );
   const singleBtn = page.locator(
-    'reader-dialog .desktop-controls [aria-label="Single page"]',
+    'reader-dialog .desktop-controls [aria-label="Pages"]',
   );
   const pagerCanvas = () =>
     page.evaluate(() => {
@@ -454,16 +452,14 @@ test("continuous mode scrolls through lazily-painted pages", async ({
   const wake = () => page.mouse.move(640, 300);
 
   await page
-    .locator('reader-dialog .desktop-controls [aria-label="Continuous scroll"]')
+    .locator('reader-dialog .desktop-controls [aria-label="Continuous"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
     .toBe("continuous");
   await expect.poll(async () => (await readerState(page))?.fallback).toBe(true);
   await expect(
-    page.locator(
-      'reader-dialog .desktop-controls [aria-label="Continuous scroll"]',
-    ),
+    page.locator('reader-dialog .desktop-controls [aria-label="Continuous"]'),
   ).toHaveAttribute("aria-pressed", "true");
 
   // The column lays out every page.
@@ -627,7 +623,7 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
   // Continuous → single: the column unmounts and the fresh canvas
   // wrap carries no scrollable residue at the fit-page default.
   await page
-    .locator('reader-dialog .desktop-controls [aria-label="Continuous scroll"]')
+    .locator('reader-dialog .desktop-controls [aria-label="Continuous"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)
@@ -641,7 +637,7 @@ test("the reader locks the page scroll; fit rungs leave no scroll delta", async 
     if (wrap) wrap.scrollTop = wrap.scrollHeight;
   });
   await page
-    .locator('reader-dialog .desktop-controls [aria-label="Single page"]')
+    .locator('reader-dialog .desktop-controls [aria-label="Pages"]')
     .click();
   await expect
     .poll(async () => (await readerState(page))?.layoutMode)

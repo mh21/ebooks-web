@@ -2084,6 +2084,82 @@ class ReaderDialog extends LitElement {
   }
 
   /**
+   * The arrangement segmented control: Pages | Spread (fixed
+   * only) | Continuous — one vocabulary over foliate's flow
+   * attribute and the pager's modes, both of which stay
+   * implementation details. Cols stays its own EPUB-only control.
+   * The sheet keeps the mobile pair (Spread stays a desktop
+   * toolbar offering, as before this wave).
+   * @param {boolean} [inSheet] Wrap clicks in the sheet's
+   * auto-close semantics.
+   */
+  #arrangementTpl(inSheet = false) {
+    const wrap = (/** @type {() => void} */ fn) =>
+      inSheet ? () => this.#sheetAction(fn) : fn;
+    if (this.fallback) {
+      const pressed =
+        this.layoutMode === "continuous"
+          ? "continuous"
+          : this.layoutMode === "spread" && !inSheet
+            ? "spread"
+            : "pages";
+      return html`
+        <span class="segmented" role="group" aria-label="Arrangement">
+          <button
+            class="control"
+            aria-label="Pages"
+            aria-pressed=${pressed === "pages"}
+            @click=${wrap(() => this.#setLayout("single"))}
+          >
+            Pages
+          </button>
+          ${
+            inSheet
+              ? nothing
+              : html`<button
+                  class="control"
+                  aria-label="Spread"
+                  aria-pressed=${pressed === "spread"}
+                  @click=${wrap(() => this.#setLayout("spread"))}
+                >
+                  Spread
+                </button>`
+          }
+          <button
+            class="control"
+            aria-label="Continuous"
+            aria-pressed=${pressed === "continuous"}
+            @click=${wrap(() => this.#setLayout("continuous"))}
+          >
+            Continuous
+          </button>
+        </span>
+      `;
+    }
+    const pressed = this.flow === "paginated" ? "pages" : "continuous";
+    return html`
+      <span class="segmented" role="group" aria-label="Arrangement">
+        <button
+          class="control"
+          aria-label="Pages"
+          aria-pressed=${pressed === "pages"}
+          @click=${wrap(() => this.#setArrangement("pages"))}
+        >
+          Pages
+        </button>
+        <button
+          class="control"
+          aria-label="Continuous"
+          aria-pressed=${pressed === "continuous"}
+          @click=${wrap(() => this.#setArrangement("continuous"))}
+        >
+          Continuous
+        </button>
+      </span>
+    `;
+  }
+
+  /**
    * A navigation failure mid-book is an EPUB renderer error; the
    * position stays where it was.
    * @param {Promise<unknown>} promise
@@ -2793,8 +2869,16 @@ class ReaderDialog extends LitElement {
     return start < end ? { start, end } : null;
   }
 
-  #cycleFlow() {
-    this.flow = this.flow === "paginated" ? "scrolled" : "paginated";
+  /**
+   * The unified arrangement vocabulary for reflowable content.
+   * foliate's `flow` attribute stays the implementation detail;
+   * the controls speak Pages and Continuous.
+   * @param {"pages" | "continuous"} mode
+   */
+  #setArrangement(mode) {
+    const flow = mode === "continuous" ? "scrolled" : "paginated";
+    if (this.flow === flow) return;
+    this.flow = flow;
     writePrefs({ flow: this.flow });
     this.#applyLayout();
   }
@@ -3257,33 +3341,7 @@ class ReaderDialog extends LitElement {
         <span class="desktop-controls">
           ${
             this.fallback
-              ? html`<button
-                    class="control"
-                    aria-label="Two-page spread"
-                    title="Two-page spread"
-                    aria-pressed=${this.layoutMode === "spread"}
-                    @click=${() => this.#setLayout("spread")}
-                  >
-                    Spread
-                  </button>
-                  <button
-                    class="control"
-                    aria-label="Single page"
-                    title="Single page"
-                    aria-pressed=${this.layoutMode === "single"}
-                    @click=${() => this.#setLayout("single")}
-                  >
-                    Single
-                  </button>
-                  <button
-                    class="control"
-                    aria-label="Continuous scroll"
-                    title="Continuous scroll"
-                    aria-pressed=${this.layoutMode === "continuous"}
-                    @click=${() => this.#setLayout("continuous")}
-                  >
-                    Scroll
-                  </button>
+              ? html`${this.#arrangementTpl()}
                   <button
                     class="control"
                     title="Zoom out (ctrl+scroll)"
@@ -3300,13 +3358,7 @@ class ReaderDialog extends LitElement {
                   >
                     +
                   </button>`
-              : html`<button
-                    class="control"
-                    title="Flow"
-                    @click=${() => this.#cycleFlow()}
-                  >
-                    Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
-                  </button>
+              : html`${this.#arrangementTpl()}
                   <button
                     class="control"
                     title="Columns"
@@ -3388,12 +3440,7 @@ class ReaderDialog extends LitElement {
         ${
           this.fixed
             ? nothing
-            : html`<button
-                  class="control"
-                  @click=${() => this.#sheetAction(() => this.#cycleFlow())}
-                >
-                  Flow: ${this.flow === "paginated" ? "pages" : "scroll"}
-                </button>
+            : html`${this.#arrangementTpl(true)}
                 <button
                   class="control"
                   @click=${() => this.#sheetAction(() => this.#cycleColumns())}
@@ -3402,29 +3449,10 @@ class ReaderDialog extends LitElement {
                 </button>`
         }
         ${
-          // The pager's mobile layout control (the desktop toolbar
-          // carries its own Spread/Single/Scroll control): portrait
-          // renders single pages, so paginated is the OFF state.
-          this.fallback
-            ? html`<button
-                type="button"
-                role="switch"
-                class="switch"
-                aria-label="Continuous scroll"
-                aria-checked=${this.layoutMode === "continuous"}
-                @click=${() =>
-                  this.#sheetAction(() =>
-                    this.#setLayout(
-                      this.layoutMode === "continuous"
-                        ? "single"
-                        : "continuous",
-                    ),
-                  )}
-              >
-                <span class="switch-label">Continuous scroll</span>
-                <span class="track"><span class="thumb"></span></span>
-              </button>`
-            : nothing
+          // The pager's mobile arrangement control: the same
+          // Pages | Continuous pair (Spread stays a desktop
+          // toolbar offering).
+          this.fallback ? this.#arrangementTpl(true) : nothing
         }
         ${
           VERSION || DEPLOY_DATE
@@ -3861,70 +3889,32 @@ class ReaderDialog extends LitElement {
       padding: 0;
       justify-content: center;
     }
+    /* The arrangement segmented control: Pages | Spread (fixed
+    only) | Continuous — one vocabulary in toolbar and sheet. */
+    .segmented {
+      display: inline-flex;
+      align-items: stretch;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .segmented .control {
+      border-radius: 0;
+    }
+    .segmented .control + .control {
+      border-inline-start: 1px solid var(--border);
+    }
     .desktop-controls .control:hover,
     .sheet .control:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
-    /* The active fit mode reads as a pressed toggle, not a text
-    label. */
-    .desktop-controls .control[aria-pressed="true"] {
+    /* The active arrangement reads as a pressed toggle, not a
+    text label. */
+    .desktop-controls .control[aria-pressed="true"],
+    .sheet .segmented .control[aria-pressed="true"] {
       background: color-mix(in srgb, var(--accent) 18%, transparent);
       color: var(--accent);
       box-shadow: inset 0 0 0 1px var(--accent);
-    }
-    /* The sheet's Continuous-scroll switch: one full-width row,
-    track + thumb sliding on aria-checked. */
-    .sheet .switch {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      width: 100%;
-      min-block-size: 44px;
-      box-sizing: border-box;
-      padding: 0 0.6rem;
-      border: 0;
-      border-radius: 8px;
-      background: transparent;
-      color: var(--fg);
-      font: inherit;
-      cursor: pointer;
-    }
-    .sheet .switch:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: -2px;
-    }
-    .switch-label {
-      text-align: start;
-    }
-    .switch .track {
-      position: relative;
-      flex-shrink: 0;
-      inline-size: 2.6rem;
-      block-size: 1.5rem;
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--fg) 15%, transparent);
-      box-shadow: inset 0 0 0 1px var(--border);
-      transition: background 0.2s;
-    }
-    .switch .thumb {
-      position: absolute;
-      inset-block-start: 50%;
-      inset-inline-start: 0.2rem;
-      inline-size: 1.1rem;
-      block-size: 1.1rem;
-      border-radius: 50%;
-      background: var(--surface);
-      box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
-      transition: translate 0.2s;
-      translate: 0 -50%;
-    }
-    .switch[aria-checked="true"] .track {
-      background: var(--accent);
-      box-shadow: inset 0 0 0 1px var(--accent);
-    }
-    .switch[aria-checked="true"] .thumb {
-      translate: 1.1rem -50%;
     }
     /* The zoom rung's fading pill — the only zoom-level display. */
     .zoom-toast {

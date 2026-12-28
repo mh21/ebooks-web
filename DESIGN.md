@@ -156,8 +156,11 @@ lines of pairing logic.
 pdf.js), in one of three arrangements — single (the default),
 spread (the cover alone, then adjacent pairs — the open-book
 convention), continuous (a lazily-painted scrolling column) —
-toggled by the desktop toolbar's three-way control and the
-mobile ⋮ sheet's Continuous-scroll switch. The fit rungs are
+toggled by the arrangement segmented control: Pages | Spread |
+Continuous on the desktop toolbar, Pages | Continuous in the
+mobile ⋮ sheet (Spread stays a desktop offering). The user-facing
+vocabulary is unified — foliate's `flow` attribute and the
+pager's mode names stay implementation details. The fit rungs are
 defined per arrangement; fit math uses the wrap's content box
 (never the padding-inclusive client box — a fit rung that
 overflows its own chrome is a bug). Page-granular progress

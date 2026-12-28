@@ -334,9 +334,15 @@ test("both flows render a sane measure at the desktop breakpoint", async ({
   const paginated = await readerTextWidth(page);
   await page.mouse.move(200, 300);
   await page
-    .locator("reader-dialog .desktop-controls .control")
-    .filter({ hasText: "Flow" })
+    .locator('reader-dialog .desktop-controls [aria-label="Continuous"]')
     .click();
+  await expect
+    .poll(async () =>
+      page
+        .locator('reader-dialog .desktop-controls [aria-label="Continuous"]')
+        .getAttribute("aria-pressed"),
+    )
+    .toBe("true");
   await page.waitForTimeout(1200);
   const expected = await page.evaluate(() =>
     Math.round(
