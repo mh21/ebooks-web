@@ -452,27 +452,28 @@ class BookDrawer extends LitElement {
         }
         <div class="formats">
           ${record.formats.map(
-            (entry) => html`<div class="format-row">
-              ${
-                entry.renderable
-                  ? html`<button
-                      class="primary"
-                      @click=${() => this.#read(entry)}
-                    >
-                      Read
-                      ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}
-                    </button>`
-                  : nothing
-              }
-              <a
-                class="download"
-                href=${bookUrl(record, entry)}
-                download
-                aria-label="Download ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}"
-                title="Download ${entry.format}"
-                >⬇</a
-              >
-            </div>`,
+            (entry) =>
+              html`<div class="format-row">
+                ${
+                  entry.renderable
+                    ? html`<button
+                        class="primary"
+                        @click=${() => this.#read(entry)}
+                      >
+                        Read
+                        ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}
+                      </button>`
+                    : nothing
+                }
+                <a
+                  class="download"
+                  href=${bookUrl(record, entry)}
+                  download
+                  aria-label="Download ${entry.format}${entry.size ? ` · ${humanSize(entry.size)}` : ""}"
+                  title="Download ${entry.format}"
+                  >⬇</a
+                >
+              </div>`,
           )}
         </div>
       </aside>

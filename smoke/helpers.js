@@ -261,6 +261,51 @@ export const multiAuthorBook =
   records.find((record) => record.authors.length >= 2) ?? null;
 
 /**
+ * A book with both renderable and download-only formats — the
+ * format-row fixture (Read+⬇ pairs and lone ⬇ rows).
+ */
+export const mixedFormatsBook =
+  records.find(
+    (record) =>
+      record.formats.some((entry) => entry.renderable) &&
+      record.formats.some((entry) => !entry.renderable),
+  ) ?? null;
+
+/**
+ * Identifier types the drawer templates into alias links (mirrors
+ * app.js's IDENTIFIER_LINKS keys).
+ */
+const LINKED_IDENTIFIER_TYPES = [
+  "isbn",
+  "isbn-10",
+  "isbn-13",
+  "google",
+  "amazon",
+  "amazon_uk",
+  "asin",
+  "mobi-asin",
+  "goodreads",
+];
+
+/** A book carrying at least one alias-mapped identifier. */
+export const linkedIdentifierBook =
+  records.find((record) =>
+    Object.keys(record.identifiers).some((type) =>
+      LINKED_IDENTIFIER_TYPES.includes(type),
+    ),
+  ) ?? null;
+
+/** A book whose identifiers are all unmapped (plain rows). */
+export const plainIdentifierBook =
+  records.find(
+    (record) =>
+      Object.keys(record.identifiers).length > 0 &&
+      !Object.keys(record.identifiers).some((type) =>
+        LINKED_IDENTIFIER_TYPES.includes(type),
+      ),
+  ) ?? null;
+
+/**
  * Read a stored progress entry from the page's localStorage.
  * @param {import("@playwright/test").Page} page
  * @param {string} uuid

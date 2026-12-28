@@ -168,7 +168,13 @@ Assertions, per the design board's testing tier 2:
     app-wired zoom, the app-rendered `Page N of M` footer, and
     typography controls hidden;
 14. the pdf.js fallback pager renders a real PDF standalone;
-15. fixed-layout chrome: the desktop default opens two-up spreads
+15. the drawer's format rows pair each Read button with an
+    icon-only ⬇ download (the aria-label carries format and size;
+    download-only formats carry the icon alone) and identifier
+    values are the alias links (types stay plain labels,
+    unmapped types render fully plain) — the reader's ℹ sheet
+    shares the component;
+16. fixed-layout chrome: the desktop default opens two-up spreads
     with the Spread/Single/Scroll layout control, single-page mode
     renders one page, and continuous mode (the extended pdf.js
     fallback) scrolls through lazily-painted pages; the zoom ladder
@@ -183,7 +189,7 @@ Assertions, per the design board's testing tier 2:
     no phantom scrollbar), and a still touch held past 400 ms
     drops the tap zone out of hit-testing so the browser's native
     long-press selects the pressed word (taps page, drags pan);
-16. the scripted epub-test book's inline script does not execute —
+17. the scripted epub-test book's inline script does not execute —
     asserted via the CSP refusal in the console and by the marker
     div keeping its original text inside the blob iframe.
 
