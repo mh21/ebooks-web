@@ -1637,7 +1637,10 @@ class PdfFallback extends LitElement {
     }
     .spread-row {
       display: flex;
-      gap: 1rem;
+      /* The pair butts edge-to-edge at the spine — an open book
+      has no gutter between its pages; the wrap's padding keeps
+      the outer framing. */
+      gap: 0;
     }
     .spread-row canvas {
       display: block;

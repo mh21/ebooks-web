@@ -163,9 +163,14 @@ defined per arrangement; fit math uses the wrap's content box
 overflows its own chrome is a bug). Page-granular progress
 resumes; TOC outlines and text search run through the pager's
 own pdf.js handles. The adapter path, its fallback trigger, and
-the rendition-spread machinery are deleted. EPUBs keep
-foliate-js untouched — reflowable and FXL alike (FXL keeps its
-renderer-native spreads).
+the rendition-spread machinery are deleted. The scope boundary:
+CBZ (via comic-book.js) and fixed-layout EPUBs remain on
+foliate's fxl renderer — spread-grouped, no continuous mode;
+PDFs alone consolidated. **Rejected extensions:** pager-to-image
+slots as the path if comics ever matter (CBZ is a lazy column of
+images); the scroll-spacer treadmill as the only low-overhead
+continuous emulation for FXL EPUBs — rejected for its
+scroll-to-flip feel.
 
 ## The interaction paradigm
 
@@ -306,6 +311,23 @@ wrap is the surface, a tap on it toggles the chrome.
 - **Modal lock**: the document carries `overflow: clip` while
   the reader is open — nothing behind can scroll, no chained
   gestures, no phantom scrollbar.
+- **Immersive = zero chrome**: when the chrome hides, nothing
+  persists — no position bar, no reserved space. The position
+  display lives inside the chrome's bottom bar; one bar, one
+  lifecycle.
+- **No fake paper affordances**: pages render without shadows,
+  edge-to-edge clean.
+- **Spacing is per-arrangement**: Single and Spread keep
+  discrete-page margins; Continuous is seamless (`gap: 0` — a
+  flow, not a stack); a Spread pair's spine is zero-gap — the
+  spread is one double page.
+- **Dark theme on a raster**: DOM content counter-inverts
+  per-media element (the img/canvas rules), but a PDF page is
+  one raster with no DOM to hang rules on — the pager applies
+  the theme inversion to the page-area layer and the canvases
+  counter-invert: the net rendering is artwork true-color in a
+  dark surround. Both layers pinned by computed-filter
+  assertions.
 
 ### The matrix
 

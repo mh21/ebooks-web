@@ -367,6 +367,24 @@ test("single mode: one page at a time, fit-width fills the wrap; spread pairs pa
   await expect(singleBtn).toHaveAttribute("aria-pressed", "false");
   await expect.poll(section).toBe(1);
   await expect.poll(async () => (await pagerCanvas()).canvasCount).toBe(2);
+  // U45: the pair butts edge-to-edge at the spine — the left page's
+  // right edge equals the right page's left edge — at any zoom.
+  const pair = await pollFor(async () => {
+    const m = await page.evaluate(() => {
+      const wrap =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector(".spread-wrap") ?? null;
+      const canvases = wrap?.querySelectorAll("canvas") ?? [];
+      const rects = [...canvases].map((c) => c.getBoundingClientRect());
+      if (rects.length !== 2) return null;
+      return { gap: rects[1].left - rects[0].right };
+    });
+    return m && m.gap === 0 ? m : null;
+  });
+  expect(pair.gap).toBe(0);
   await expect(
     page.locator("reader-dialog .toolbar.bottom .position"),
   ).toContainText(/2–3 of \d+/);
