@@ -885,7 +885,7 @@ test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
   await page.goto("/");
   await gridReady(page);
   const clear = page.locator(".facets .clear");
-  const bar = page.locator(".facets");
+  const scroller = page.locator(".facets .facet-scroll");
   // Same book for both breakpoints, so the pair stays conjunctive.
   const carrier = records.find(
     (record) => record.languages.length > 0 && record.formats.length > 0,
@@ -900,14 +900,14 @@ test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
     await facetSelect(page, "Format").selectOption(carrier.formats[0].format);
     await page.waitForTimeout(300);
     await expect(clear).toBeVisible();
-    const overflows = await bar.evaluate(
+    const overflows = await scroller.evaluate(
       (el) => el.scrollWidth > el.clientWidth,
     );
     // The highlight rides both breakpoints (U52): the active
     // dropdown is marked and ringed at this width too.
     await expect(page.locator("select.facet[data-active]")).toHaveCount(1);
     if (overflows) {
-      await bar.evaluate((el) => {
+      await scroller.evaluate((el) => {
         el.scrollLeft = 0;
       });
       pinned.push({
@@ -928,10 +928,88 @@ test("the facet clear stays pinned on an overflowing bar", async ({ page }) => {
   for (const { width, clear: clearBox, active } of pinned) {
     expect(active.x).toBeGreaterThanOrEqual(0);
     expect(active.x + active.width).toBeLessThanOrEqual(width);
-    // …and the pinned ✕ never scrolled away — fully inside the
-    // viewport even at the bar's leftmost scroll.
+    // …and the ✕ never scrolled away — it lives in its own end
+    // slot beside the scroll region, fully inside the viewport
+    // at every scroll position.
     expect(clearBox).not.toBeNull();
     expect(clearBox.x).toBeGreaterThanOrEqual(0);
     expect(clearBox.x + clearBox.width).toBeLessThanOrEqual(width);
+  }
+});
+
+test("the clear ✕ sits flush in its end slot; no dropdown renders behind it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+  const carrier = records.find(
+    (record) => record.languages.length > 0 && record.formats.length > 0,
+  );
+  const clear = page.locator(".facets .clear");
+  const scroller = page.locator(".facets .facet-scroll");
+
+  // U55: at both breakpoints, with a filter active and the bar
+  // overflowing (scrolled to the start and to the end), the ✕
+  // renders flush in its end slot — its right edge one bar
+  // padding from the bar's edge, never floating over content —
+  // and its box intersects no dropdown's box, so every dropdown
+  // hit-tests to itself: nothing in the bar renders behind the
+  // ✕ and the ✕ renders behind nothing.
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await facetSelect(page, "Format").selectOption(carrier.formats[0].format);
+    await page.waitForTimeout(300);
+    await expect(clear).toBeVisible();
+
+    const probe = () =>
+      page.evaluate(() => {
+        const root = document.querySelector("catalog-app").shadowRoot;
+        const bar = root.querySelector(".facets");
+        const clearEl = root.querySelector(".facets .clear");
+        const scrollerEl = root.querySelector(".facets .facet-scroll");
+        const selects = [...root.querySelectorAll(".facets select.facet")];
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        };
+        const clearRect = rect(clearEl);
+        const padRight = bar.getBoundingClientRect().right - clearRect.right;
+        // The scroller clips its content: a scrolled-away select's
+        // rect still extends under the ✕ slot, but it renders
+        // nothing there. The structural invariant is that the ✕
+        // lives entirely outside the scroller's clip — nothing in
+        // the scroller (any select, any popover anchored to one)
+        // can paint under the ✕, and the ✕ cannot cover a select.
+        const clip = rect(scrollerEl);
+        const clearOutsideClip = clearRect.left >= clip.right - 0.5;
+        // Every select whose center is inside the clip hit-tests
+        // to itself — the ✕ never intercepts a visible dropdown.
+        const hit = (el) => {
+          const r = el.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          if (x < clip.left || x > clip.right) return true; // clipped away
+          const point = root.elementFromPoint(x, y);
+          return point === el || el.contains(point);
+        };
+        return {
+          padRight: Math.round(padRight),
+          clearOutsideClip,
+          allVisibleSelectsHitSelf: selects.every((el) => hit(el)),
+        };
+      });
+
+    for (const scroll of ["start", "end"]) {
+      await scroller.evaluate((el, mode) => {
+        el.scrollLeft = mode === "start" ? 0 : el.scrollWidth;
+      }, scroll);
+      await page.waitForTimeout(100);
+      const state = await probe();
+      expect(state.padRight).toBe(16);
+      expect(state.clearOutsideClip).toBe(true);
+      expect(state.allVisibleSelectsHitSelf).toBe(true);
+    }
+    await clear.click();
+    await page.waitForTimeout(300);
   }
 });

@@ -5070,18 +5070,20 @@ class CatalogApp extends LitElement {
         }
       </header>
       <div class="facets">
-        ${facets.map((f) =>
-          this.#facetSelect(
-            f.key,
-            f.label,
-            this.#facetCounts(f.key),
-            f.labelFn,
-          ),
-        )}
-        <span class="count">
-          ${countFormat.format(list.length)}
-          ${list.length === 1 ? "book" : "books"}
-        </span>
+        <div class="facet-scroll">
+          ${facets.map((f) =>
+            this.#facetSelect(
+              f.key,
+              f.label,
+              this.#facetCounts(f.key),
+              f.labelFn,
+            ),
+          )}
+          <span class="count">
+            ${countFormat.format(list.length)}
+            ${list.length === 1 ? "book" : "books"}
+          </span>
+        </div>
         ${
           activeFilters
             ? html`<button
@@ -5424,14 +5426,28 @@ class CatalogApp extends LitElement {
     .theme-toast.show {
       opacity: 1;
     }
+    /* The facet bar: a scroll region (the dropdowns + the count)
+    plus the conditional clear ✕ in its own end slot — the ✕
+    never scrolls and never overlaps a dropdown (U55: the old
+    sticky pinning floated it 16 px too far left — the sticky
+    inset measures from the content box, double-counting the
+    bar's own padding — and over the last dropdown, which then
+    rendered behind it). */
     .facets {
       display: flex;
       gap: 0.5rem;
-      align-items: center;
-      padding: 0.5rem max(1rem, env(safe-area-inset-right)) 0.5rem
-        max(1rem, env(safe-area-inset-left));
-      overflow-x: auto;
+      align-items: stretch;
+      padding: 0.5rem 0;
       border-bottom: 1px solid var(--border);
+    }
+    .facet-scroll {
+      flex: 1;
+      min-inline-size: 0;
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      overflow-x: auto;
+      padding-inline-start: max(1rem, env(safe-area-inset-left));
     }
     .facet {
       min-block-size: 44px;
@@ -5443,6 +5459,7 @@ class CatalogApp extends LitElement {
       color: var(--fg);
       font: inherit;
       max-inline-size: 30vw;
+      flex: none;
     }
     /* An active filter reads as a pressed toggle — the wave-25
     treatment, breakpoint-independent: accent tint plus an inset
@@ -5464,17 +5481,15 @@ class CatalogApp extends LitElement {
     .clear {
       min-block-size: 44px;
       min-inline-size: 44px;
+      box-sizing: border-box;
+      margin-block: auto;
+      margin-inline-end: max(1rem, env(safe-area-inset-right));
       border: 1px solid var(--border);
       border-radius: 10px;
       background: var(--bg);
       color: var(--fg);
       cursor: pointer;
-      /* Pinned: on an overflowing bar the ✕ sticks to the visible
-      end (matching the bar's inline padding) instead of scrolling
-      away with the content; sticky stacking keeps it above the
-      dropdowns passing beneath its opaque background. */
-      position: sticky;
-      inset-inline-end: max(1rem, env(safe-area-inset-right));
+      flex: none;
     }
     .error-banner {
       margin: 1rem max(1rem, env(safe-area-inset-right)) 0
