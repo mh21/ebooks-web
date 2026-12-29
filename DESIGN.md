@@ -279,6 +279,27 @@ wrap is the surface, a tap on it toggles the chrome.
   (0.92/frame) on release. Reflowable: nothing (the paginator
   owns swipe paging internally). The trailing click is
   swallowed.
+- **Pinch**: two pointers are always a pinch, one pointer
+  always a drag — pointer count decides, a pinch never pans
+  and a pan never pinches. On fixed layout the two-finger span
+  drives the zoom ladder by hysteresis (the wave-26 ctrl+scroll
+  accumulation pattern applied to a gesture): one rung commits
+  per 20% span change against the re-anchored span, so a
+  long decisive pinch walks rungs one band at a time and
+  mid-gesture jitters inside the band never hop. The toast
+  announces each rung like every other ladder driver, and the
+  steppers/ladder state stay authoritative — the native
+  visual-viewport pinch never acts on the page anywhere: the
+  zones carry `touch-action: none` (paginated/spread), and the
+  continuous wrap carries `touch-action: pan-x pan-y` (the
+  native scroll keeps both axes, the pinch-zoom is excluded so
+  the two-finger events reach the app). A second finger during
+  a long-press does not convert — the selection flow owns the
+  gesture. Reflowable content has no zoom ladder: an EPUB
+  pinch is inert (the zones block the native pinch; nothing
+  drives — whether to integrate it with the font ladder is an
+  open decision). Desktop trackpads pinch as ctrl+scroll, which
+  the ladder already accumulates.
 - **Long-press**: a still press held past 400 ms. The pressed
   zone flips to `pointer-events: none` (pointer capture keeps
   the dialog's own events flowing) so the browser's ~500 ms
@@ -335,15 +356,15 @@ wrap is the surface, a tap on it toggles the chrome.
 
 ### The matrix
 
-| Content × layout × platform   | Tap                        | Drag                            | Long-press                                       | Scroll                                                           | Keyboard              |
-| ----------------------------- | -------------------------- | ------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------- | --------------------- |
-| PDF × single × mobile         | zones page / toggle        | pan (handlers; touch-action)    | canvas rasters — no text to select (known limit) | n/a (fit-page fits; zoomed = pan)                                | arrows page           |
-| PDF × spread/single × desktop | toolbar buttons            | scrollbars + wheel (native)     | n/a (no touch)                                   | wheel; ctrl+scroll = ladder                                      | full map              |
-| PDF × continuous × mobile     | content tap toggles chrome | native wrap scroll              | canvas rasters — no text to select (known limit) | native wrap scroll (both axes; safe-center keeps the start edge) | arrows scroll-by-page |
-| PDF × continuous × desktop    | toolbar buttons            | native                          | n/a                                              | native; ctrl+scroll = ladder                                     | full map              |
-| EPUB × paginated × mobile     | zones page / toggle        | nothing (paginator owns swipes) | synthesis over the section text                  | n/a                                                              | arrows page           |
-| EPUB × scrolled × mobile      | zones                      | the paginator scrolls           | synthesis                                        | native column scroll                                             | arrows page           |
-| EPUB × any × desktop          | toolbar buttons            | text selection (native)         | n/a                                              | native                                                           | full map              |
+| Content × layout × platform   | Tap                        | Drag                            | Pinch                                                  | Long-press                                       | Scroll                                                           | Keyboard              |
+| ----------------------------- | -------------------------- | ------------------------------- | ------------------------------------------------------ | ------------------------------------------------ | ---------------------------------------------------------------- | --------------------- |
+| PDF × single × mobile         | zones page / toggle        | pan (handlers; touch-action)    | ladder (zones carry touch-action: none)                | canvas rasters — no text to select (known limit) | n/a (fit-page fits; zoomed = pan)                                | arrows page           |
+| PDF × spread/single × desktop | toolbar buttons            | scrollbars + wheel (native)     | n/a (trackpad pinch = ctrl+scroll = ladder)            | n/a (no touch)                                   | wheel; ctrl+scroll = ladder                                      | full map              |
+| PDF × continuous × mobile     | content tap toggles chrome | native wrap scroll              | ladder (pan-x pan-y keeps scroll, blocks native pinch) | canvas rasters — no text to select (known limit) | native wrap scroll (both axes; safe-center keeps the start edge) | arrows scroll-by-page |
+| PDF × continuous × desktop    | toolbar buttons            | native                          | n/a (trackpad pinch = ctrl+scroll = ladder)            | n/a                                              | native; ctrl+scroll = ladder                                     | full map              |
+| EPUB × paginated × mobile     | zones page / toggle        | nothing (paginator owns swipes) | inert — no ladder to drive (open decision)             | synthesis over the section text                  | n/a                                                              | arrows page           |
+| EPUB × scrolled × mobile      | zones                      | the paginator scrolls           | inert — native (paginator surface untouched)           | synthesis                                        | native column scroll                                             | arrows page           |
+| EPUB × any × desktop          | toolbar buttons            | text selection (native)         | n/a                                                    | n/a                                              | native                                                           | full map              |
 
 Scrub: the mobile scrub bar (and desktop bottom bar) navigates
 by fraction; in continuous mode it jumps the column to the

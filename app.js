@@ -776,6 +776,16 @@ const ZOOM_LADDER = /** @type {const} */ ([
 ]);
 
 /**
+ * Pinch hysteresis: the two-finger span must change by this
+ * factor against the re-anchored span before one ladder rung
+ * commits — the wave-26 ctrl+scroll accumulation idea applied to
+ * a gesture, so mid-gesture jitters inside the band never hop
+ * rungs. Each committed rung re-anchors, so one long decisive
+ * pinch walks several rungs, one per band.
+ */
+const PINCH_HYSTERESIS = 1.2;
+
+/**
  * The ladder rung's toast label.
  * @param {ZoomMode} mode
  * @returns {string}
@@ -1626,6 +1636,12 @@ class PdfFallback extends LitElement {
       /* Seamless flow: no gap between pages in the column. */
       gap: 0;
       padding: 1rem;
+      /* Native scroll keeps both axes; the browser's pinch-zoom is
+      excluded so a two-finger gesture reaches the app's pointer
+      handlers, which drive the zoom ladder (U56). The zones carry
+      touch-action: none in the paginated/spread arrangements for
+      the same reason. */
+      touch-action: pan-x pan-y;
     }
     .page-slot {
       flex-shrink: 0;
@@ -1782,7 +1798,7 @@ class ReaderDialog extends LitElement {
   #toastTimer = 0;
   #holdTimer = 0;
   #gesture = /** @type {{
-    zone: Element,
+    zone: Element | null,
     pointerId: number,
     x: number,
     y: number,
@@ -1795,6 +1811,17 @@ class ReaderDialog extends LitElement {
   } | null} */ (null);
   #flingRAF = 0;
   #swallowClick = false;
+  #swallowTimer = 0;
+  /**
+   * A live pinch: two coarse pointers on a fixed-layout surface,
+   * driving the zoom ladder by span hysteresis. A pinch never
+   * pans and a pan never pinches — pointer count decides.
+   */
+  #pinch = /** @type {{
+    a: {id: number, x: number, y: number},
+    b: {id: number, x: number, y: number},
+    anchor: number,
+  } | null} */ (null);
   #narrowQuery = matchMedia("(max-width: 699px)");
   #coarseQuery = matchMedia("(pointer: coarse)");
 
@@ -2621,15 +2648,34 @@ class ReaderDialog extends LitElement {
    * on release, swallow the trailing click) always completes.
    * Host-level listeners see shadow-internal events retargeted to
    * the host; composedPath() exposes the original target.
+   *
+   * Two pointers are a pinch (fixed layout only): the gesture
+   * converts, the pan stops, and the span drives the zoom ladder
+   * by hysteresis. Continuous mode has no zones — a wrap touch
+   * records the gesture only so a second finger can convert it;
+   * its single-finger scroll stays native (U56).
    */
   #onPanStart = (/** @type {PointerEvent} */ event) => {
     this.#swallowClick = false;
     if (!this.coarse || this.state !== "open") return;
-    if (this.layoutMode === "continuous") return;
     const first = event.composedPath()[0];
     const zone = first instanceof Element ? first.closest(".tapzone") : null;
-    if (!zone) return;
-    zone.setPointerCapture?.(event.pointerId);
+    const wrap =
+      zone == null && first instanceof Element
+        ? first.closest(".scroll-wrap")
+        : null;
+    if (!zone && !wrap) return;
+    const live = this.#gesture;
+    // A second finger converts the live gesture into a pinch —
+    // unless the long-press already gave the gesture away (the
+    // selection flow owns it) or this is reflowable content (the
+    // ladder is fixed-layout; an EPUB pinch stays inert).
+    if (live && !live.holdFired && event.pointerId !== live.pointerId) {
+      if (this.fixed) this.#beginPinch(live, event, zone);
+      return;
+    }
+    if (live) return;
+    if (zone) zone.setPointerCapture?.(event.pointerId);
     this.#gesture = {
       zone,
       pointerId: event.pointerId,
@@ -2643,18 +2689,23 @@ class ReaderDialog extends LitElement {
       surface: null,
     };
     clearTimeout(this.#holdTimer);
-    this.#holdTimer = setTimeout(() => {
-      const g = this.#gesture;
-      if (!g || g.moved) return;
-      g.holdFired = true;
-      /** @type {HTMLElement} */ (zone).style.pointerEvents = "none";
-      // Clear any selection the content carries BEFORE the engine's
-      // ~500 ms native long-press can fire: a stale selection (a
-      // previous press's word) must not read as "native already
-      // selected" at release, and native has not fired yet at this
-      // point on any engine.
-      this.#clearFrameSelection(g);
-    }, 400);
+    if (zone) {
+      this.#holdTimer = setTimeout(() => {
+        const g = this.#gesture;
+        if (!g || g.moved) return;
+        g.holdFired = true;
+        /** @type {HTMLElement} */ (zone).style.pointerEvents = "none";
+        // Clear any selection the content carries BEFORE the engine's
+        // ~500 ms native long-press can fire: a stale selection (a
+        // previous press's word) must not read as "native already
+        // selected" at release, and native has not fired yet at this
+        // point on any engine.
+        this.#clearFrameSelection(g);
+      }, 400);
+    }
+    // Wrap gestures never pan through the handler — the native
+    // scroll owns them; the recording exists for pinch detection.
+    if (!zone) return;
     if (!this.fixed) return;
     const surface = this.#panSurface();
     if (!surface) return;
@@ -2663,7 +2714,53 @@ class ReaderDialog extends LitElement {
     this.#gesture.surface = surface;
   };
 
+  /**
+   * Two fingers on a fixed-layout surface: capture the second
+   * pointer, drop the pan, and anchor the span. The ladder walks
+   * one rung per hysteresis band crossed; the toast announces
+   * each rung like every other ladder driver.
+   * @param {{pointerId: number, x: number, y: number, moved: boolean, surface: HTMLElement | null}} gesture
+   * @param {PointerEvent} event
+   * @param {Element | null} zone
+   */
+  #beginPinch(gesture, event, zone) {
+    zone?.setPointerCapture?.(event.pointerId);
+    clearTimeout(this.#holdTimer);
+    this.#pinch = {
+      a: { id: gesture.pointerId, x: gesture.x, y: gesture.y },
+      b: { id: event.pointerId, x: event.clientX, y: event.clientY },
+      anchor: Math.max(
+        1,
+        Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y),
+      ),
+    };
+    // A pinch never pans: the pan state stands down.
+    gesture.surface = null;
+    gesture.moved = true;
+  }
+
   #onPanMove = (/** @type {PointerEvent} */ event) => {
+    const pinch = this.#pinch;
+    if (pinch) {
+      const point =
+        event.pointerId === pinch.a.id
+          ? pinch.a
+          : event.pointerId === pinch.b.id
+            ? pinch.b
+            : null;
+      if (!point) return;
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const span = Math.hypot(pinch.b.x - pinch.a.x, pinch.b.y - pinch.a.y);
+      if (span >= pinch.anchor * PINCH_HYSTERESIS) {
+        this.#bumpZoom(1);
+        pinch.anchor = span;
+      } else if (span <= pinch.anchor / PINCH_HYSTERESIS) {
+        this.#bumpZoom(-1);
+        pinch.anchor = span;
+      }
+      return;
+    }
     const g = this.#gesture;
     if (!g || event.pointerId !== g.pointerId) return;
     const dx = event.clientX - g.x;
@@ -2675,7 +2772,8 @@ class ReaderDialog extends LitElement {
     // and the release takes the pan path, not the selection.
     if (g.moved === false && g.holdFired) {
       g.holdFired = false;
-      /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
+      if (g.zone)
+        /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
     }
     g.moved = true;
     if (!g.surface) {
@@ -2696,6 +2794,18 @@ class ReaderDialog extends LitElement {
   };
 
   #onPanEnd = (/** @type {PointerEvent} */ event) => {
+    const pinch = this.#pinch;
+    if (
+      pinch &&
+      (event.pointerId === pinch.a.id || event.pointerId === pinch.b.id)
+    ) {
+      // Either finger ends the pinch; both fingers' trailing
+      // clicks are swallowed (two fingers can tap twice).
+      this.#pinch = null;
+      this.#gesture = null;
+      this.#swallowClick = true;
+      return;
+    }
     const g = this.#gesture;
     if (!g || event.pointerId !== g.pointerId) return;
     this.#gesture = null;
@@ -2704,7 +2814,7 @@ class ReaderDialog extends LitElement {
     // trailing click must not page or toggle chrome — the user was
     // selecting.
     if (g.holdFired) {
-      /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
+      if (g.zone) /** @type {HTMLElement} */ (g.zone).style.pointerEvents = "";
       this.#swallowClick = true;
       this.#selectPressedWord(g);
       return;
@@ -2733,12 +2843,17 @@ class ReaderDialog extends LitElement {
     this.#flingRAF = requestAnimationFrame(step);
   };
 
-  /** A drag's or hold's trailing click is not a tap. */
+  /** A drag's, hold's, or pinch's trailing clicks are not taps. */
   #swallowPanClick = (/** @type {Event} */ event) => {
     if (!this.#swallowClick) return;
-    this.#swallowClick = false;
     event.stopPropagation();
     event.preventDefault();
+    // Two fingers can produce two trailing clicks; the flag clears
+    // on a short timer so both die.
+    clearTimeout(this.#swallowTimer);
+    this.#swallowTimer = setTimeout(() => {
+      this.#swallowClick = false;
+    }, 300);
   };
 
   /**

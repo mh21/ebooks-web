@@ -201,7 +201,11 @@ Assertions, per the design board's testing tier 2:
     zoom ladder (fit-page → fit-width → 1.25×–4×
     viewport-relative rungs) walks via ± steppers on both
     breakpoints with a fading toast announcement, ctrl+scroll
-    steps the ladder, TOC and search work in every mode (the
+    steps the ladder, and a two-finger pinch steps it by span
+    hysteresis (one rung per 20% change against the re-anchored
+    span; the native visual-viewport pinch never acts in any
+    mode; a pinch never pans, a pan never pinches); TOC and
+    search work in every mode (the
     pager's own outline and pdf.js text layer), a touch drag
     pans the zoomed page through the renderer's native scroll,
     the reader locks the page scroll while open (no chained

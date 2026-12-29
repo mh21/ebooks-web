@@ -706,6 +706,138 @@ test("the mobile browse bar never wraps: home, search, sort in the menu, ⋮", a
   await expect(menu.locator("select.sort")).toHaveCount(0);
 });
 
+test("PDF pinch steps the zoom ladder; the native viewport never zooms", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openThroughUi(page, smallestPdf.record, "PDF");
+  await waitForReaderOpen(page);
+  await expect.poll(async () => (await readerState(page))?.fixed).toBe(true);
+  // Mobile default rung: fit-width.
+  await expect
+    .poll(async () => (await readerState(page))?.zoomMode)
+    .toBe("fit-width");
+  const zoomMode = async () => (await readerState(page))?.zoomMode;
+  const viewportScale = () =>
+    page.evaluate(() => /** @type {VisualViewport} */ (visualViewport).scale);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, points) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  const toast = page.locator("reader-dialog .zoom-toast");
+  expect(await viewportScale()).toBe(1);
+
+  // Hysteresis: a wobble inside the band commits nothing.
+  // Finger a moves, finger b stays at 250: span 100 → 110 → 100,
+  // each inside the ±20% band.
+  await touch("touchStart", [
+    { x: 150, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await touch("touchMove", [
+    { x: 160, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await touch("touchMove", [
+    { x: 150, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await page.waitForTimeout(300);
+  expect(await zoomMode()).toBe("fit-width");
+
+  // A decisive spread commits one rung; the toast announces it
+  // like every other ladder driver. The band re-anchors, so a
+  // second crossing in the same gesture walks one more rung —
+  // never a jump. (One moving point per CDP event: each listed
+  // point delivers its own pointermove, so both-points moves can
+  // cross the band twice per event — a real pinch interleaves
+  // the same per-pointer events.)
+  await touch("touchMove", [
+    { x: 130, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await expect.poll(zoomMode).toBe(1.25);
+  await expect(toast).toHaveText("125%");
+  await touch("touchMove", [
+    { x: 106, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await expect.poll(zoomMode).toBe(1.5);
+  await touch("touchEnd", []);
+  expect(await viewportScale()).toBe(1);
+
+  // A pinch-in walks back down, one rung per band.
+  await touch("touchStart", [
+    { x: 150, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await touch("touchMove", [
+    { x: 170, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await expect.poll(zoomMode).toBe(1.25);
+  await expect(toast).toHaveText("125%");
+  await touch("touchEnd", []);
+  expect(await viewportScale()).toBe(1);
+
+  // One finger still pans: the gesture machinery is untouched by
+  // the pinch path.
+  await touch("touchStart", [{ x: 300, y: 400 }]);
+  await touch("touchMove", [{ x: 250, y: 400 }]);
+  await touch("touchEnd", []);
+  await page.waitForTimeout(200);
+  const wrapScroll = () =>
+    page.evaluate(() => {
+      const wrap =
+        document
+          .querySelector("catalog-app")
+          ?.shadowRoot?.querySelector("reader-dialog")
+          ?.shadowRoot?.querySelector("pdf-fallback")
+          ?.shadowRoot?.querySelector(".canvas-wrap") ?? null;
+      return { left: wrap?.scrollLeft ?? -1, top: wrap?.scrollTop ?? -1 };
+    });
+  const panned = await wrapScroll();
+  expect(Math.abs(panned.left) + Math.abs(panned.top)).toBeGreaterThan(10);
+
+  // Continuous mode: the native scroll keeps both axes, the
+  // pinch still drives the ladder, and the native viewport zoom
+  // still never acts.
+  const chromeOn = async () =>
+    (await readerState(page))?.chromeVisible ?? false;
+  if (!(await chromeOn())) {
+    await page.touchscreen.tap(195, 400);
+    await expect.poll(chromeOn).toBe(true);
+  }
+  await page.locator("reader-dialog .more-toggle").click();
+  const sheet = page.locator("reader-dialog .sheet.open");
+  await expect(sheet).toBeVisible();
+  await sheet.locator(".segmented [aria-label='Continuous']").click();
+  await expect
+    .poll(async () => (await readerState(page))?.layoutMode)
+    .toBe("continuous");
+  await expect.poll(async () => (await readerState(page))?.zoomMode).toBe(1.25);
+  await touch("touchStart", [
+    { x: 150, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await touch("touchMove", [
+    { x: 130, y: 400 },
+    { x: 250, y: 400 },
+  ]);
+  await expect.poll(zoomMode).toBe(1.5);
+  await touch("touchEnd", []);
+  expect(await viewportScale()).toBe(1);
+
+  // The steppers still step the ladder.
+  if (!(await chromeOn())) {
+    await page.touchscreen.tap(195, 400);
+    await expect.poll(chromeOn).toBe(true);
+  }
+  await page
+    .locator("reader-dialog .mobile-controls [aria-label='Zoom out']")
+    .click();
+  await expect.poll(zoomMode).toBe(1.25);
+});
+
 test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({
   page,
 }) => {
