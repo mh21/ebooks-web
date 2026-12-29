@@ -1217,14 +1217,30 @@ class PdfFallback extends LitElement {
   /**
    * The resolved scale for one continuous-mode page. Ladder
    * semantics: numeric rungs are multipliers of the fit-width scale.
+   * The fit math measures the wrap's CONTENT box — clientWidth and
+   * clientHeight are padding-inclusive, and a fit rung sized against
+   * them overflows its own padding (U58: a 32 px residual
+   * horizontal scroll at fit-width, exactly twice the wrap padding).
    * @param {number} baseWidth
    * @param {number} baseHeight
    * @returns {number}
    */
   #continuousScale(baseWidth, baseHeight) {
     const wrap = this.#wrap();
-    const cssWidth = Math.max(wrap?.clientWidth ?? 0, 1);
-    const cssHeight = Math.max(wrap?.clientHeight ?? 0, 1);
+    if (!wrap) return 1;
+    const style = getComputedStyle(wrap);
+    const cssWidth = Math.max(
+      wrap.clientWidth -
+        (parseFloat(style.paddingLeft) || 0) -
+        (parseFloat(style.paddingRight) || 0),
+      1,
+    );
+    const cssHeight = Math.max(
+      wrap.clientHeight -
+        (parseFloat(style.paddingTop) || 0) -
+        (parseFloat(style.paddingBottom) || 0),
+      1,
+    );
     if (this.#zoom === "fit-width") return cssWidth / baseWidth;
     if (this.#zoom === "fit-page")
       return Math.min(cssWidth / baseWidth, cssHeight / baseHeight);
@@ -1242,8 +1258,10 @@ class PdfFallback extends LitElement {
       const size = this.pages[Number(slot.dataset.page) - 1];
       if (!size) continue;
       const scale = this.#continuousScale(size.width, size.height);
-      slot.style.width = `${size.width * scale}px`;
-      slot.style.height = `${size.height * scale}px`;
+      // Floored (the wave-27 sub-pixel insurance): a fractional
+      // slot width would scroll a hair even at a fit rung.
+      slot.style.width = `${Math.floor(size.width * scale)}px`;
+      slot.style.height = `${Math.floor(size.height * scale)}px`;
     }
     // Stale canvases carry the old zoom; the visible range repaints
     // immediately, the rest stay blank for the observer to fill.
@@ -1293,8 +1311,10 @@ class PdfFallback extends LitElement {
       const canvas = document.createElement("canvas");
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-      canvas.style.width = `${viewport.width / ratio}px`;
-      canvas.style.height = `${viewport.height / ratio}px`;
+      // Floored like the paged canvas: a fractional CSS size on a
+      // canvas inside a floored slot would overflow it sub-pixel.
+      canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
+      canvas.style.height = `${Math.floor(viewport.height / ratio)}px`;
       await pdfPage.render({
         canvasContext: /** @type {CanvasRenderingContext2D} */ (
           canvas.getContext("2d")

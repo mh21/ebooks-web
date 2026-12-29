@@ -436,6 +436,7 @@ test("continuous mode scrolls through lazily-painted pages", async ({
           el?.shadowRoot?.querySelectorAll(".page-slot canvas").length ?? 0,
         pageCount: el?.pageCount ?? 0,
         wrapWidth: wrap?.clientWidth ?? 0,
+        wrapScrollWidth: wrap?.scrollWidth ?? 0,
         slotWidth: slot?.getBoundingClientRect().width ?? 0,
         indicator:
           document
@@ -472,6 +473,15 @@ test("continuous mode scrolls through lazily-painted pages", async ({
     .toBe((await probe()).pageCount);
   expect((await probe()).pageCount).toBeGreaterThanOrEqual(3);
 
+  // U58: at the fit-page rung the scrollport fits the pages
+  // exactly — the horizontal scrollable delta is zero (the fit
+  // math measures the wrap's content box; the slots floor).
+  const fitPage = await pollFor(async () => {
+    const p = await probe();
+    return p.slotWidth > 0 ? p : null;
+  });
+  expect(fitPage.wrapScrollWidth).toBe(fitPage.wrapWidth);
+
   // fit-width makes tall pages, so the lazy window cannot cover the
   // whole column: pages paint on approach, not up front (one +
   // step from the fit-page default lands on the fit-width rung).
@@ -490,6 +500,8 @@ test("continuous mode scrolls through lazily-painted pages", async ({
     return p.painted > 0 ? p : null;
   });
   expect(initial.painted).toBeLessThan(initial.slots);
+  // The fit-width rung keeps the zero-delta invariant too.
+  expect(initial.wrapScrollWidth).toBe(initial.wrapWidth);
 
   // Page through with the keyboard: each press scrolls one page,
   // and canvases paint as pages enter the lazy window (a page
