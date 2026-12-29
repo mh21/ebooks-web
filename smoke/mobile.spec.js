@@ -325,6 +325,9 @@ test("dark theme counter-inverts book media; light theme leaves it untouched", a
 test("a versioned script stamps the ⋮ sheet with its version", async ({
   page,
 }) => {
+  await page.route("https://github.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "" }),
+  );
   await routeVersioned(page, "deadbeef");
   await routeFixture(page, epubHost);
   await page.goto("/");
@@ -339,9 +342,21 @@ test("a versioned script stamps the ⋮ sheet with its version", async ({
     .click();
   await waitForReaderOpen(page);
   await page.locator("reader-dialog .more-toggle").click();
-  await expect(page.locator("reader-dialog .sheet-version")).toHaveText(
-    "vdeadbeef",
+  const stamp = page.locator("reader-dialog .sheet-version");
+  await expect(stamp).toHaveText("vdeadbeef");
+
+  // The stamp links the repository root in a new tab; the click
+  // leaves the sheet open — a navigation away, not a menu action.
+  const link = stamp.locator("a");
+  await expect(link).toHaveAttribute(
+    "href",
+    "https://github.com/mh21/ebooks-web",
   );
+  await expect(link).toHaveAttribute("target", "_blank");
+  expect(await link.getAttribute("rel")).toContain("noopener");
+  const [popup] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+  expect(popup.url()).toBe("https://github.com/mh21/ebooks-web");
+  await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(1);
 });
 
 test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics", async ({

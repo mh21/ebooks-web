@@ -105,6 +105,11 @@ test("the theme cycle shows three distinct states and tracks the system", async 
 test("the browse menu carries the version stamp under versioned serving", async ({
   page,
 }) => {
+  // The popup target is stubbed so the new-tab navigation stays
+  // local to the test.
+  await page.route("https://github.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "" }),
+  );
   await page.goto("/");
   await gridReady(page);
   // Unversioned serving (the default fixture) hides the stamp.
@@ -116,9 +121,22 @@ test("the browse menu carries the version stamp under versioned serving", async 
   await page.goto("/");
   await gridReady(page);
   await openMenu(page);
-  await expect(page.locator("catalog-app .menu .menu-version")).toContainText(
-    "v49abc12",
+  const stamp = page.locator("catalog-app .menu .menu-version");
+  await expect(stamp).toContainText("v49abc12");
+
+  // The stamp links the repository root: the exact href, a new
+  // tab, noopener — and the click is a navigation away, not a
+  // menu action: the menu stays open.
+  const link = stamp.locator("a");
+  await expect(link).toHaveAttribute(
+    "href",
+    "https://github.com/mh21/ebooks-web",
   );
+  await expect(link).toHaveAttribute("target", "_blank");
+  expect(await link.getAttribute("rel")).toContain("noopener");
+  const [popup] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+  expect(popup.url()).toBe("https://github.com/mh21/ebooks-web");
+  await expect(page.locator("catalog-app .menu")).toHaveCount(1);
 });
 
 test("the reader's theme row mirrors the cycle; t cycles it", async ({

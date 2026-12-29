@@ -785,6 +785,9 @@ const ZOOM_LADDER = /** @type {const} */ ([
  */
 const PINCH_HYSTERESIS = 1.2;
 
+/** The public repository the version stamps link to (repo root). */
+const REPO_URL = "https://github.com/mh21/ebooks-web";
+
 /**
  * The ladder rung's toast label.
  * @param {ZoomMode} mode
@@ -3578,7 +3581,9 @@ class ReaderDialog extends LitElement {
         ${
           VERSION || DEPLOY_DATE
             ? html`<div class="sheet-version">
-                ${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}
+                <a href=${REPO_URL} target="_blank" rel="noopener noreferrer"
+                  >${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}</a
+                >
               </div>`
             : nothing
         }
@@ -3980,6 +3985,18 @@ class ReaderDialog extends LitElement {
       font-size: 0.78rem;
       text-align: end;
       border-top: 1px solid var(--border);
+    }
+    /* The stamp reads as metadata first; the link affordance is a
+    quiet underline in its own muted color, the accent on hover. */
+    .sheet-version a {
+      color: inherit;
+      text-decoration: underline;
+      text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+    }
+    .sheet-version a:hover,
+    .sheet-version a:focus-visible {
+      color: var(--accent);
+      text-decoration-color: currentColor;
     }
     .sheet button,
     .desktop-controls {
@@ -5176,7 +5193,12 @@ class CatalogApp extends LitElement {
                   ${
                     VERSION || DEPLOY_DATE
                       ? html`<div class="menu-version">
-                          ${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}
+                          <a
+                            href=${REPO_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            >${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}</a
+                          >
                         </div>`
                       : nothing
                   }
@@ -5512,6 +5534,18 @@ class CatalogApp extends LitElement {
       font-size: 0.78rem;
       text-align: end;
       border-top: 1px solid var(--border);
+    }
+    /* The stamp reads as metadata first; the link affordance is a
+    quiet underline in its own muted color, the accent on hover. */
+    .menu-version a {
+      color: inherit;
+      text-decoration: underline;
+      text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+    }
+    .menu-version a:hover,
+    .menu-version a:focus-visible {
+      color: var(--accent);
+      text-decoration-color: currentColor;
     }
     /* The theme announcement — the toggle lives in the menu, so
     the toast is the always-available feedback (keybind, menu,
