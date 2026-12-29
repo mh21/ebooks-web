@@ -230,7 +230,17 @@ Assertions, per the design board's testing tier 2:
     its tag's shelf with the metadata-link semantics (fresh
     context, back returns), a bounded budget renders with a +N
     indicator for the rest, zero-tag books show no row, and
-    sizes live in the drawer's format buttons only.
+    sizes live in the drawer's format buttons only;
+21. the ⋮ menu exists in both views on both breakpoints with
+    the same anatomy — view-specific entries first, then the
+    theme control (the wave-17 three-state cycle) and the
+    version stamp; the toolbars carry no visible theme toggle
+    (the t keybind cycles, the toast announces), the mobile
+    browse bar renders home + search + ⋮ on one unwrapped row
+    with the sort in the menu (measured: the sort in the bar
+    overflows below ~390 px; wide bars keep it), and the
+    reader's ⋮ is visible on desktop too (the sheet is the
+    theme's home there).
 
 The scripted target is `smoke/fixtures/epub-test.epub`, committed
 from the CC0-licensed [johnfactotum/epub-test] repo (provenance in

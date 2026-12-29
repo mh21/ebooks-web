@@ -3320,15 +3320,6 @@ class ReaderDialog extends LitElement {
                     A+
                   </button>`
           }
-          <button
-            class="control"
-            data-state=${this.themeState}
-            aria-label=${THEME_META[this.themeState].label}
-            title="${THEME_META[this.themeState].label} (t)"
-            @click=${() => cycleTheme()}
-          >
-            ${THEME_META[this.themeState].icon}
-          </button>
           ${
             this.#fullscreenSupported
               ? html`<button
@@ -3385,15 +3376,6 @@ class ReaderDialog extends LitElement {
                     A+
                   </button>`
           }
-          <button
-            class="control"
-            data-state=${this.themeState}
-            title="${THEME_META[this.themeState].label} (t)"
-            aria-label=${THEME_META[this.themeState].label}
-            @click=${() => cycleTheme()}
-          >
-            ${THEME_META[this.themeState].icon}
-          </button>
           ${
             this.#fullscreenSupported
               ? html`<button
@@ -3457,6 +3439,26 @@ class ReaderDialog extends LitElement {
           // Pages | Continuous pair (Spread stays a desktop
           // toolbar offering).
           this.fallback ? this.#arrangementTpl(true) : nothing
+        }
+        ${
+          // The unified tail: the theme control (the menus are its
+          // home — the toolbars carry no visible toggle) and the
+          // version stamp.
+          html`<button
+            class="control theme-row"
+            data-state=${this.themeState}
+            aria-label=${THEME_META[this.themeState].label}
+            @click=${() =>
+              this.#sheetAction(() => {
+                cycleTheme();
+                this.themeState = storedTheme();
+              })}
+          >
+            <span class="theme-icon" aria-hidden="true"
+              >${THEME_META[this.themeState].icon}</span
+            >
+            ${THEME_META[this.themeState].label}
+          </button>`
         }
         ${
           VERSION || DEPLOY_DATE
@@ -3912,6 +3914,15 @@ class ReaderDialog extends LitElement {
     .sheet .control:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
+    /* The sheet's unified tail: the theme row (icon + label, the
+    wave-17 state indicator) above the version stamp. */
+    .sheet .theme-row {
+      gap: 0.6rem;
+    }
+    .sheet .theme-row .theme-icon {
+      inline-size: 1.2em;
+      text-align: center;
+    }
     /* The active arrangement reads as a pressed toggle, not a
     text label. */
     .desktop-controls .control[aria-pressed="true"],
@@ -4055,10 +4066,13 @@ class ReaderDialog extends LitElement {
     .hit:hover {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
     }
-    /* The more specific selectors keep the desktop hides winning
-    against .toolbar button's flex display. */
+    /* The unified ⋮ menu lives on both breakpoints — the theme
+    control's only home since the toolbars dropped their toggles
+    (the wave-1 centering applies here too). */
     .toolbar button.more-toggle {
-      display: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
     /* Mobile scrub bar: full-width drag-to-scrub progress. */
     .scrubbar {
@@ -4144,9 +4158,6 @@ class ReaderDialog extends LitElement {
       .mobile-controls {
         display: contents;
       }
-      .toolbar button.more-toggle {
-        display: inline-flex;
-      }
       .toolbar button.toc-btn,
       .toolbar button.search-btn {
         display: none;
@@ -4218,6 +4229,9 @@ class CatalogApp extends LitElement {
     progressMap: { state: true },
     theme: { state: true },
     readerOpen: { state: true },
+    menuOpen: { state: true },
+    toastVisible: { state: true },
+    narrow: { state: true },
   };
 
   // Reactive defaults live in the constructor (see BookDrawer).
@@ -4241,12 +4255,23 @@ class CatalogApp extends LitElement {
     this.progressMap = /** @type {Map<string, ProgressEntry>} */ (new Map());
     this.theme = storedTheme();
     this.readerOpen = false;
+    this.menuOpen = false;
+    this.toastVisible = false;
+    this.narrow = this.#narrowQuery.matches;
     this.#applyingUrl = false;
   }
 
   #applyingUrl;
 
   #searchTimer = 0;
+
+  /** Narrow (single-column phone) state: the sort lives in the menu there. */
+  #narrowQuery = matchMedia("(max-width: 699px)");
+
+  #onBreakpoint = () => {
+    this.narrow = this.#narrowQuery.matches;
+  };
+
   sortExplicit = false;
 
   /**
@@ -4285,6 +4310,8 @@ class CatalogApp extends LitElement {
     this.#refreshProgress();
     document.addEventListener("keydown", this.#onKeydown);
     window.addEventListener("popstate", this.#onPopState);
+    document.addEventListener("ebooks-theme", this.#onThemeChange);
+    this.#narrowQuery.addEventListener("change", this.#onBreakpoint);
     await this.#load();
   }
 
@@ -4292,7 +4319,37 @@ class CatalogApp extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.#onKeydown);
     window.removeEventListener("popstate", this.#onPopState);
+    document.removeEventListener("ebooks-theme", this.#onThemeChange);
+    this.#narrowQuery.removeEventListener("change", this.#onBreakpoint);
   }
+
+  /**
+   * The theme lives in the ⋮ menu now — with no always-visible
+   * toggle, the toast (role=status) announces every change, from
+   * the menu row, the reader's t keybind, or the reader sheet.
+   * This also syncs this.theme with reader-initiated changes (the
+   * button era left it stale until the next catalog-side cycle).
+   */
+  #onThemeChange = () => {
+    this.theme = storedTheme();
+    this.toastVisible = true;
+    clearTimeout(this.#toastTimer);
+    this.#toastTimer = setTimeout(() => {
+      this.toastVisible = false;
+    }, 1500);
+  };
+
+  #toastTimer = 0;
+
+  /**
+   * The ⋮ menu: opens over everything (a drawer closes first —
+   * the header's stacking context cannot outpaint the drawer
+   * panel) and closes on its scrim, Escape, or any toggle.
+   */
+  #toggleMenu = () => {
+    this.menuOpen = !this.menuOpen;
+    if (this.menuOpen && this.selected) this.#closeDrawer();
+  };
 
   async #load() {
     this.dbState = "loading";
@@ -4749,7 +4806,8 @@ class CatalogApp extends LitElement {
     )
       return;
     if (event.key === "Escape") {
-      if (this.selected) this.#closeDrawer();
+      if (this.menuOpen) this.menuOpen = false;
+      else if (this.selected) this.#closeDrawer();
     } else if (event.key === "/") {
       event.preventDefault();
       const input = /** @type {HTMLInputElement | null} */ (
@@ -4892,10 +4950,38 @@ class CatalogApp extends LitElement {
     this.theme = storedTheme();
   }
 
+  /**
+   * The sort control lives where it fits: the bar on wide
+   * viewports, the ⋮ menu on narrow ones (home+search+sort+⋮
+   * overflows below ~390 px — measured; the search keeps its
+   * flexible width either way).
+   * @param {boolean} [inMenu]
+   */
+  #sortSelect(inMenu = false) {
+    return html`
+      <select
+        class="sort"
+        aria-label="Sort books"
+        @change=${(/** @type {Event} */ e) => {
+          this.sort = /** @type {HTMLSelectElement} */ (e.target).value;
+          this.sortExplicit = true;
+          this.#writeUrl("replace");
+          if (inMenu) this.menuOpen = false;
+        }}
+      >
+        ${["title", "author", "series", "date", "rating"].map(
+          (key) =>
+            html`<option value=${key} ?selected=${this.sort === key}>
+              ${{ title: "Title", author: "Author", series: "Series", date: "Date added", rating: "Rating" }[key]}
+            </option>`,
+        )}
+      </select>
+    `;
+  }
+
   render() {
     const list = this.#visible();
     const activeFilters = Object.values(this.filters).filter(Boolean).length;
-    const themeMeta = THEME_META[this.theme];
     // Active facets lead the bar, keeping their rest order among
     // themselves: a live filter sits at the start, never scrolled
     // off behind the inactive dropdowns.
@@ -4940,31 +5026,48 @@ class CatalogApp extends LitElement {
               : nothing
           }
         </div>
-        <select
-          class="sort"
-          aria-label="Sort books"
-          @change=${(/** @type {Event} */ e) => {
-            this.sort = /** @type {HTMLSelectElement} */ (e.target).value;
-            this.sortExplicit = true;
-            this.#writeUrl("replace");
-          }}
-        >
-          ${["title", "author", "series", "date", "rating"].map(
-            (key) =>
-              html`<option value=${key} ?selected=${this.sort === key}>
-                ${{ title: "Title", author: "Author", series: "Series", date: "Date added", rating: "Rating" }[key]}
-              </option>`,
-          )}
-        </select>
+        ${this.narrow ? nothing : this.#sortSelect()}
         <button
-          class="theme"
-          data-state=${this.theme}
-          @click=${this.#cycleTheme}
-          aria-label=${themeMeta.label}
-          title=${themeMeta.label}
+          class="icon more-toggle"
+          aria-label="More controls"
+          aria-expanded=${this.menuOpen}
+          @click=${this.#toggleMenu}
         >
-          ${themeMeta.icon}
+          ⋮
         </button>
+        ${
+          this.menuOpen
+            ? html`<div
+                  class="menu-scrim"
+                  @click=${() => (this.menuOpen = false)}
+                ></div>
+                <div class="menu" role="menu" aria-label="More controls">
+                  ${this.narrow ? this.#sortSelect(true) : nothing}
+                  <button
+                    class="control theme-row"
+                    role="menuitem"
+                    data-state=${this.theme}
+                    aria-label=${THEME_META[this.theme].label}
+                    @click=${() => {
+                      this.#cycleTheme();
+                      this.menuOpen = false;
+                    }}
+                  >
+                    <span class="theme-icon" aria-hidden="true"
+                      >${THEME_META[this.theme].icon}</span
+                    >
+                    ${THEME_META[this.theme].label}
+                  </button>
+                  ${
+                    VERSION || DEPLOY_DATE
+                      ? html`<div class="menu-version">
+                          ${VERSION ? `v${VERSION}` : ""}${VERSION && DEPLOY_DATE ? " · " : ""}${DEPLOY_DATE ?? ""}
+                        </div>`
+                      : nothing
+                  }
+                </div>`
+            : nothing
+        }
       </header>
       <div class="facets">
         ${facets.map((f) =>
@@ -5046,6 +5149,9 @@ class CatalogApp extends LitElement {
           if (!this.#applyingUrl) this.#writeUrl("replace", "");
         }}
       ></reader-dialog>
+      <div class="theme-toast ${this.toastVisible ? "show" : ""}" role="status">
+        ${THEME_META[this.theme].label}
+      </div>
     `;
   }
 
@@ -5215,7 +5321,7 @@ class CatalogApp extends LitElement {
       color: var(--fg);
     }
     select,
-    .theme {
+    .more-toggle {
       min-block-size: 44px;
       box-sizing: border-box;
       padding: 0 0.5rem;
@@ -5225,9 +5331,98 @@ class CatalogApp extends LitElement {
       color: var(--fg);
       font: inherit;
     }
-    .theme {
-      inline-size: 44px;
+    .more-toggle {
+      min-inline-size: 44px;
+      padding: 0;
       cursor: pointer;
+    }
+    .more-toggle:hover,
+    .more-toggle:focus-visible {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    /* The ⋮ menu: anchored under its button, its scrim closing on
+    any outside tap; toggle rows auto-close it. */
+    .menu-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      background: transparent;
+    }
+    .menu {
+      position: absolute;
+      top: 100%;
+      inset-inline-end: 0.5rem;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      padding: 0.5rem;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: 0 8px 32px rgb(0 0 0 / 0.25);
+    }
+    .menu .control {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      min-block-size: 44px;
+      padding: 0 0.6rem;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .menu .control:hover,
+    .menu .control:focus-visible {
+      background: color-mix(in srgb, var(--fg) 8%, transparent);
+    }
+    .menu .theme-row .theme-icon {
+      inline-size: 1.2em;
+      text-align: center;
+    }
+    /* The narrow menu's sort row: the select spans the menu. */
+    .menu select.sort {
+      width: 100%;
+      min-inline-size: 9rem;
+    }
+    .menu-version {
+      padding: 0.4rem 0.6rem 0.2rem;
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-align: end;
+      border-top: 1px solid var(--border);
+    }
+    /* The theme announcement — the toggle lives in the menu, so
+    the toast is the always-available feedback (keybind, menu,
+    reader sheet alike). */
+    .theme-toast {
+      position: fixed;
+      inset-block-end: max(3.5rem, env(safe-area-inset-bottom));
+      inset-inline: 0;
+      margin-inline: auto;
+      width: max-content;
+      max-width: 80%;
+      padding: 0.35rem 1.1rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.3);
+      font-size: 0.95rem;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      /* Above the reader dialog (z 100): the toast announces
+      reader-side cycles too. */
+      z-index: 200;
+      transition: opacity 0.35s;
+    }
+    .theme-toast.show {
+      opacity: 1;
     }
     .facets {
       display: flex;
@@ -5508,18 +5703,18 @@ class CatalogApp extends LitElement {
       font-size: 0.85rem;
     }
     @media (max-width: 699px) {
-      .header {
-        flex-wrap: wrap;
-      }
+      /* One row: the wordmark icon, the flexible search, sort,
+      and the menu button all fit side by side — the bar never
+      wraps. The search keeps its flexible width with a smaller
+      floor so the narrowest phones still fit everything. */
       .search {
-        order: 3;
-        flex-basis: 100%;
+        min-inline-size: 5rem;
       }
       .facet {
         max-inline-size: 45vw;
       }
       /* The wordmark collapses to the icon: the full text yields
-      its row-1 width to the sort and theme controls. */
+      its width to the search and sort controls. */
       .wordmark-text {
         display: none;
       }

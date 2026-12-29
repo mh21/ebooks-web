@@ -126,7 +126,9 @@ test("mobile viewport: tap zones, safe areas, and the collapsed chrome", async (
   });
   expect(bar.tocDisplay).toBe("none");
   expect(bar.searchDisplay).toBe("none");
-  expect(bar.labels).toEqual(["✕", "ℹ", "A−", "A+", "◐", "⛶", "⋮"]);
+  // The theme toggle lives in the ⋮ menu now — the bar carries
+  // the steppers and fullscreen only.
+  expect(bar.labels).toEqual(["✕", "ℹ", "A−", "A+", "⛶", "⋮"]);
   const [minCenter, maxCenter] = [
     Math.min(...bar.centers),
     Math.max(...bar.centers),
@@ -417,20 +419,23 @@ test("mobile chrome: ℹ detail sheet, TOC below the bar, scrub, sheet semantics
     .toBeGreaterThanOrEqual(0.4);
 
   // The promoted bar controls are hittable without opening the
-  // sheet: the stepper adjusts the font size and two theme taps
-  // land on the dark theme (auto → light → dark from a fresh
-  // context).
+  // sheet: the stepper adjusts the font size. The theme lives in
+  // the ⋮ menu now: two row taps land on the dark theme
+  // (auto → light → dark from a fresh context), each tap
+  // auto-closing the sheet.
   await page
     .locator("reader-dialog .mobile-controls [aria-label='Increase text size']")
     .click();
   await expect
     .poll(async () => (await readerState(page))?.fontSize)
     .toBeGreaterThan(100);
-  const themeButton = page.locator(
-    "reader-dialog .mobile-controls button[data-state]",
-  );
-  await themeButton.click();
-  await themeButton.click();
+  const themeRow = page.locator("reader-dialog .sheet .theme-row");
+  for (let i = 0; i < 2; i++) {
+    await page.locator("reader-dialog .more-toggle").tap();
+    await expect(themeRow).toBeVisible();
+    await themeRow.tap();
+    await expect(page.locator("reader-dialog .sheet.open")).toHaveCount(0);
+  }
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -646,6 +651,59 @@ test("the reflowable sheet carries TOC, search, and the arrangement pair", async
   );
   await expect(pair.locator("[aria-label='Spread']")).toHaveCount(0);
   await expect(sheet.locator(".control", { hasText: "Cols:" })).toHaveCount(1);
+});
+
+test("the mobile browse bar never wraps: home, search, sort in the menu, ⋮", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await gridReady(page);
+
+  // Geometry: one row — every header item sits fully inside the
+  // viewport, the header never wraps (a single row's height), and
+  // nothing overflows horizontally. The search keeps its
+  // flexible width (it fills the space the fixed items leave).
+  const geometry = await page.evaluate(() => {
+    const root = document.querySelector("catalog-app").shadowRoot;
+    const header = root.querySelector(".header");
+    const boxes = [...header.querySelectorAll(":scope > *")]
+      .filter((el) => !el.classList.contains("menu"))
+      .map((el) => el.getBoundingClientRect());
+    return {
+      headerHeight: header.getBoundingClientRect().height,
+      withinViewport: boxes.every(
+        (r) => r.left >= 0 && r.right <= window.innerWidth,
+      ),
+      searchRight: root.querySelector(".search").getBoundingClientRect().right,
+      noOverflow: header.scrollWidth <= header.clientWidth + 1,
+    };
+  });
+  expect(geometry.headerHeight).toBeLessThan(70);
+  expect(geometry.withinViewport).toBe(true);
+  expect(geometry.noOverflow).toBe(true);
+  expect(geometry.searchRight).toBeGreaterThan(200);
+
+  // The sort lives in the menu at this width (measured: with the
+  // sort in the bar, home+search+sort+⋮ overflows below ~390 px).
+  await expect(page.locator("catalog-app .header select.sort")).toHaveCount(0);
+  const menu = page.locator("catalog-app .menu");
+  await expect(menu).toHaveCount(0);
+  await page.locator("catalog-app .header .more-toggle").click();
+  await expect(menu.locator("select.sort")).toBeVisible();
+  await expect(menu.locator(".theme-row")).toBeVisible();
+  await menu.locator("select.sort").selectOption("title");
+  await expect(page.locator("catalog-app .menu")).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get("sort")).toBe("title");
+
+  // Wide viewports carry the sort in the bar and keep it out of
+  // the menu; the menu's choice followed it there.
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(page.locator("catalog-app .header select.sort")).toHaveCount(1);
+  await expect(page.locator("catalog-app .header select.sort")).toHaveValue(
+    "title",
+  );
+  await page.locator("catalog-app .header .more-toggle").click();
+  await expect(menu.locator("select.sort")).toHaveCount(0);
 });
 
 test("mobile PDF: drag pans the zoomed page; taps stay taps", async ({

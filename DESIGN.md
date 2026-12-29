@@ -308,9 +308,10 @@ wrap is the surface, a tap on it toggles the chrome.
   keeps the A−/A+ font ladder (persisted).
 - **Keyboard** (document and inside content frames): Escape
   layers (loading close → detail → sheet → search → toc →
-  reader close), `/` search, `f` fullscreen, `t` theme,
-  Space/ArrowRight forward, ArrowLeft back — inert while
-  typing in inputs.
+  reader close), `/` search, `f` fullscreen, `t` theme (the
+  toast announces — the ⋮ menus are the toggle's home, no
+  visible toolbar toggle remains), Space/ArrowRight forward,
+  ArrowLeft back — inert while typing in inputs.
 - **Modal lock**: the document carries `overflow: clip` while
   the reader is open — nothing behind can scroll, no chained
   gestures, no phantom scrollbar.
